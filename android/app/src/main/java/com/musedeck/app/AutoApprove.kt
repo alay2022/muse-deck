@@ -93,7 +93,8 @@ val AUTO_APPROVE_CHECKOUT_KEYWORDS = listOf(
     "pembayaran", "harga", "keranjang", "tagihan", "langganan",
     "pesan sekarang", "kasir", "transaksi", "transfer uang",
     "transfer dana", "kartu kredit", "kartu debit",
-    "transfer funds", "donate", "donation", "donating", "withdraw", "withdrawal", "deposit", "send money", "wire transfer", "donasi", "sumbangan", "tarik tunai", "setor tunai", "kirim uang"
+    "transfer funds", "donate", "donation", "donating", "withdraw", "withdrawal", "deposit", "send money", "wire transfer", "donasi", "sumbangan", "tarik tunai", "setor tunai", "kirim uang",
+    "berlangganan", "berbayar"
 )
 
 data class AutoApproveConfig(
@@ -206,7 +207,9 @@ fun sanitizeTrustValue(kind: String, raw: String): String? = when (kind) {
 data class ApprovalCard(
     val fingerprint: String,
     val site: String,
-    val summary: String
+    val summary: String,
+    /** 3 = Always allow (standing grant), never auto-clicked. */
+    val rank: Int = 3
 ) {
     /**
      * Bersihkan laporan halaman: ringkasan terbatas tanpa kontrol;
@@ -286,7 +289,8 @@ private val WRITE_VERBS = listOf(
     "menjadwalkan", "teruskan", "meneruskan", "gabungkan",
     "mengaktifkan", "aktifkan", "batalkan", "membatalkan",
     "jalankan", "menjalankan", "eksekusi", "mengakses akun",
-    "accept", "accepting", "close", "closing", "label", "labeling", "organise", "organising", "organize", "organizing", "submit", "submitting", "install", "installing", "respond", "responding", "react", "reacting", "pin", "pinning", "unpin", "mute", "muting", "unmute", "block", "blocking", "unblock", "report", "reporting", "vote", "voting", "assign", "assigning", "rsvp", "terima", "menerima", "tutup", "menutup", "rapikan", "merapikan", "ajukan", "mengajukan", "pasang", "memasang", "beri label", "keluarkan", "blokir", "memblokir", "laporkan", "melaporkan", "tetapkan", "menetapkan"
+    "accept", "accepting", "close", "closing", "label", "labeling", "organise", "organising", "organize", "organizing", "submit", "submitting", "install", "installing", "respond", "responding", "react", "reacting", "pin", "pinning", "unpin", "mute", "muting", "unmute", "block", "blocking", "unblock", "report", "reporting", "vote", "voting", "assign", "assigning", "rsvp", "terima", "menerima", "tutup", "menutup", "rapikan", "merapikan", "ajukan", "mengajukan", "pasang", "memasang", "beri label", "keluarkan", "blokir", "memblokir", "laporkan", "melaporkan", "tetapkan", "menetapkan",
+    "disable", "disabling", "export", "exporting", "unsubscribe", "unfollow", "sign in", "log in", "login", "modify", "modifying", "reserve", "reserving", "clear", "kirimkan", "tambahkan", "perbarui", "memperbarui", "matikan", "ganti", "mengganti"
 )
 private val SERVICE_NOUNS = listOf(
     "connector", "konektor", "integration", "integrasi", "mcp",
@@ -426,6 +430,9 @@ fun autoApproveDecide(
     if (card.isCheckout() || isDestructiveText(card.summary)) {
         return AutoApproveDecision.Pending(checkout = card.isCheckout())
     }
+    if (card.rank >= 3) {
+        return AutoApproveDecision.Pending(checkout = false)
+    }
     if (card.site.isNotEmpty() && card.site in config.trustedSites &&
         card.category() in setOf("open-site", "download")) {
         return AutoApproveDecision.Click(AutoApproveMatchedBy.SITE)
@@ -530,7 +537,7 @@ private val PAGE_CORE = """
   var CONTEXT = /(allow|approve|permission|izinkan|setujui|persetujuan)/;
   var STRONG_CONTEXT = /(needs? (your )?approval|approval required|waiting for (your )?approval|permission|membutuhkan persetujuan|perlu persetujuan|menunggu persetujuan|meminta izin|izin untuk)/;
   var MARKER = '[data-testid="hatch-inline-approval-card"]';
-  var CHECKOUT = /(^|[^a-z0-9])(checkout|buy|buying|purchase|purchasing|pay|paying|payment|paid|order|ordering|price|pricing|cart|billing|invoice|refund|subscribe|subscription|credit card|debit card|bank transfer|charge|charged|top up|total due|amount due|beli|membeli|pembelian|bayar|membayar|pembayaran|harga|keranjang|tagihan|langganan|pesan sekarang|kasir|transaksi|transfer uang|transfer dana|kartu kredit|kartu debit|transfer funds|donate|donation|donating|withdraw|withdrawal|deposit|send money|wire transfer|donasi|sumbangan|tarik tunai|setor tunai|kirim uang)([^a-z0-9]|\u0024)/;
+  var CHECKOUT = /(^|[^a-z0-9])(checkout|buy|buying|purchase|purchasing|pay|paying|payment|paid|order|ordering|price|pricing|cart|billing|invoice|refund|subscribe|subscription|credit card|debit card|bank transfer|charge|charged|top up|total due|amount due|beli|membeli|pembelian|bayar|membayar|pembayaran|harga|keranjang|tagihan|langganan|pesan sekarang|kasir|transaksi|transfer uang|transfer dana|kartu kredit|kartu debit|transfer funds|donate|donation|donating|withdraw|withdrawal|deposit|send money|wire transfer|donasi|sumbangan|tarik tunai|setor tunai|kirim uang|berlangganan|berbayar)([^a-z0-9]|\u0024)/;
   var CURRENCY = /(^|[^a-z0-9])(rp|idr|usd|eur|sgd|\\u0024|€|£)\s?[0-9]|[0-9]\s?(ribu|juta|dollars?|dolar)([^a-z0-9]|\u0024)/;
 
   function visible(el) {
@@ -545,8 +552,9 @@ private val PAGE_CORE = """
   }
 
   function label(el) {
-    var raw = (el.getAttribute && (el.getAttribute('aria-label') ||
-      el.getAttribute('title'))) || el.innerText || el.textContent || '';
+    var raw = el.innerText || el.textContent ||
+      (el.getAttribute && (el.getAttribute('aria-label') ||
+      el.getAttribute('title'))) || '';
     return raw.trim().toLowerCase().replace(/\s+/g, ' ');
   }
 
@@ -563,7 +571,7 @@ private val PAGE_CORE = """
 
   function fingerprint(text) {
     var h1 = 0x811c9dc5, h2 = 0x01000193;
-    var s = text.toLowerCase() + '|' + location.pathname;
+    var s = text.toLowerCase().replace(/[0-9]+/g, '#') + '|' + location.pathname;
     for (var i = 0; i < s.length; i++) {
       var c = s.charCodeAt(i);
       h1 = Math.imul(h1 ^ c, 0x01000193);
@@ -697,7 +705,7 @@ private val PAGE_CORE = """
       if (!marked && !strong && !CONTEXT.test(lower)) continue;
       if (!marked && rank === 2 && !strong) continue;
       var inLog = !!(allowBtn.closest && allowBtn.closest('[role="log"]'));
-      if (inLog && !marked && !strong) continue;
+      if (inLog && !marked) continue;
       var existing = -1;
       for (var k = 0; k < cards.length; k++) {
         if (cards[k].container === container) { existing = k; break; }
@@ -781,6 +789,7 @@ $BRIDGE_SEND
       queue.push(['card', {
         fingerprint: card.fingerprint,
         site: siteIn(card.text),
+        rank: card.rank,
         summary: card.text.slice(0, 4000)
       }]);
     }
@@ -833,7 +842,7 @@ $PAGE_CORE
 $BRIDGE_SEND
   var DESTRUCTIVE = /(^|[^a-z0-9])(delete|deleting|remove all|erase|remove permanently|destroy|format|uninstall|revoke|wipe|drop table|terminate|disconnect|unlink|password|credential|secret key|api key|hapus|hapus permanen|menghapus|hapus semua|cabut akses|putuskan koneksi|hapus akun|kata sandi|kredensial|kunci rahasia|remove|removing|kick|ban|purge|clear all|empty trash|keluarkan|blokir|memblokir)([^a-z0-9]|\u0024)/;
   function isDestructive(text) { return DESTRUCTIVE.test(text.toLowerCase()); }
-  var WRITE = /(^|[^a-z0-9])(send|post|publish|upload|share|create|update|edit|delete|remove|reply|comment|invite|add|move|rename|archive|mark|star|follow|join|connect|grant|authorize|save|write|compose|kirim|mengirim|posting|memposting|unggah|mengunggah|bagikan|membagikan|buat|membuat|ubah|mengubah|hapus|menghapus|balas|membalas|komentar|undang|mengundang|tambah|menambah|pindah|memindahkan|simpan|menyimpan|tulis|menulis|hubungkan|menghubungkan|ikuti|mengikuti|gabung|bergabung|tandai|menandai|arsipkan|mengarsipkan|sending|uploading|sharing|creating|updating|editing|replying|commenting|inviting|adding|moving|renaming|archiving|marking|following|joining|connecting|granting|authorizing|saving|writing|composing|book|booking|schedule|scheduling|forward|forwarding|merge|merging|enable|enabling|change|changing|cancel|canceling|cancelling|transfer|transferring|run|running|execute|executing|charge|charging|authorize access|grant access|jadwalkan|menjadwalkan|teruskan|meneruskan|gabungkan|mengaktifkan|aktifkan|batalkan|membatalkan|jalankan|menjalankan|eksekusi|mengakses akun|accept|accepting|close|closing|label|labeling|organise|organising|organize|organizing|submit|submitting|install|installing|respond|responding|react|reacting|pin|pinning|unpin|mute|muting|unmute|block|blocking|unblock|report|reporting|vote|voting|assign|assigning|rsvp|terima|menerima|tutup|menutup|rapikan|merapikan|ajukan|mengajukan|pasang|memasang|beri label|keluarkan|blokir|memblokir|laporkan|melaporkan|tetapkan|menetapkan)([^a-z0-9]|\u0024)/;
+  var WRITE = /(^|[^a-z0-9])(send|post|publish|upload|share|create|update|edit|delete|remove|reply|comment|invite|add|move|rename|archive|mark|star|follow|join|connect|grant|authorize|save|write|compose|kirim|mengirim|posting|memposting|unggah|mengunggah|bagikan|membagikan|buat|membuat|ubah|mengubah|hapus|menghapus|balas|membalas|komentar|undang|mengundang|tambah|menambah|pindah|memindahkan|simpan|menyimpan|tulis|menulis|hubungkan|menghubungkan|ikuti|mengikuti|gabung|bergabung|tandai|menandai|arsipkan|mengarsipkan|sending|uploading|sharing|creating|updating|editing|replying|commenting|inviting|adding|moving|renaming|archiving|marking|following|joining|connecting|granting|authorizing|saving|writing|composing|book|booking|schedule|scheduling|forward|forwarding|merge|merging|enable|enabling|change|changing|cancel|canceling|cancelling|transfer|transferring|run|running|execute|executing|charge|charging|authorize access|grant access|jadwalkan|menjadwalkan|teruskan|meneruskan|gabungkan|mengaktifkan|aktifkan|batalkan|membatalkan|jalankan|menjalankan|eksekusi|mengakses akun|accept|accepting|close|closing|label|labeling|organise|organising|organize|organizing|submit|submitting|install|installing|respond|responding|react|reacting|pin|pinning|unpin|mute|muting|unmute|block|blocking|unblock|report|reporting|vote|voting|assign|assigning|rsvp|terima|menerima|tutup|menutup|rapikan|merapikan|ajukan|mengajukan|pasang|memasang|beri label|keluarkan|blokir|memblokir|laporkan|melaporkan|tetapkan|menetapkan|disable|disabling|export|exporting|unsubscribe|unfollow|sign in|log in|login|modify|modifying|reserve|reserving|clear|kirimkan|tambahkan|perbarui|memperbarui|matikan|ganti|mengganti)([^a-z0-9]|\u0024)/;
   var readOnlyGuard = $readOnlyGuard;
   var target = $fpJson;
   var probe = $probeJson;
@@ -846,9 +855,16 @@ $BRIDGE_SEND
     if (probe && card.text.indexOf(probe) < 0) break;
     if (isCheckout(card.text)) break;
     if (isDestructive(card.text)) break;
+    if (card.rank >= 3) break;
     if (readOnlyGuard && WRITE.test(card.text.toLowerCase())) break;
+    try {
+      if (localStorage.getItem('__museDeckAutoApprove') !== '1') break;
+    } catch (e) { break; }
     window.__museDeckAutoApproveClicked[target] = true;
-    card.allowBtn.click();
+    try { card.allowBtn.click(); } catch (e) {
+      window.__museDeckAutoApproveClicked[target] = false;
+      break;
+    }
     send('clicked', { fingerprint: target });
     return;
   }

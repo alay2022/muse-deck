@@ -1439,11 +1439,11 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "That is it — same app, fewer surprises. The full list is in the changelog on GitHub.",
     id: "Itu saja — aplikasi yang sama, lebih sedikit kejutan. Daftar lengkapnya ada di changelog di GitHub.",
   },
-  // Announcement board (v0.5.1) — shown on every launch, closing
+  // Announcement board (v0.5.2) — shown on every launch, closing
   // only hides it for the session (see announcement.ts). The
   // Android twin copy lives in AnnouncementBoard.kt; keep in sync.
-  announcementOpen: { en: "What's new in v0.5.1", id: "Yang baru di v0.5.1" },
-  announcementTitle: { en: "Welcome to Muse Deck v0.5.1", id: "Selamat datang di Muse Deck v0.5.1" },
+  announcementOpen: { en: "What's new in v0.5.2", id: "Yang baru di v0.5.2" },
+  announcementTitle: { en: "Welcome to Muse Deck v0.5.2", id: "Selamat datang di Muse Deck v0.5.2" },
   announcementIntro: {
     en: "A focused follow-up to v0.5.0: smart auto-approve now handles connector approval cards too, with a read-only smart tier. Everything from v0.5.0 is still below.",
     id: "Lanjutan fokus dari v0.5.0: auto-approve smart sekarang menangani kartu persetujuan konektor juga, dengan tier smart baca-saja. Semua dari v0.5.0 tetap ada di bawah ini.",
@@ -1541,8 +1541,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   announcementJoinGroup: { en: "Join WhatsApp group ↗", id: "Gabung grup WhatsApp ↗" },
   announcementClose: { en: "Close", id: "Tutup" },
   announcementEveryLaunchNote: {
-    en: "This board shows every time you open Muse Deck v0.5.1. Closing it only hides it for now — reopen it any time with the megaphone button in the left rail.",
-    id: "Papan ini tampil tiap kamu membuka Muse Deck v0.5.1. Menutupnya hanya menyembunyikan untuk sekarang — buka lagi kapan saja lewat tombol megafon di rail kiri.",
+    en: "This board shows every time you open Muse Deck v0.5.2. Closing it only hides it for now — reopen it any time with the megaphone button in the left rail.",
+    id: "Papan ini tampil tiap kamu membuka Muse Deck v0.5.2. Menutupnya hanya menyembunyikan untuk sekarang — buka lagi kapan saja lewat tombol megafon di rail kiri.",
   },
   tourOfferToast: {
     en: "New here? Take the tour in App, backup & lock — or set your app language there.",
@@ -1708,8 +1708,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     id: "Nyalakan auto-approve untuk {name}?",
   },
   autoApproveWarningBody: {
-    en: "Muse Deck will click Allow on muse.ai approval cards for this account — only when the site, action type, or chat is on this account's trust list. Unknown cards are never clicked; they wait in the decision inbox for your one-tap trust choice. Checkout, purchase, payment, order, and price cards are never auto-clicked, even when trusted.\n\nDetection reads the approval card on the page and can misread it — a trusted card could do more than its text suggests. Every auto-click is logged in this account's sheet, where you can review it, remove trust, or turn this off at any time. Only turn this on for an account where you accept that risk.",
-    id: "Muse Deck akan mengklik Allow pada kartu persetujuan muse.ai untuk akun ini — hanya bila situs, jenis aksi, atau chat-nya ada di daftar percaya akun ini. Kartu tak dikenal tidak pernah diklik; kartu itu menunggu di kotak keputusan untuk pilihan percaya sekali ketuk darimu. Kartu checkout, pembelian, pembayaran, order, dan harga tidak pernah di-auto-klik, walau dipercaya.\n\nDeteksi membaca kartu persetujuan di halaman dan bisa salah baca — kartu yang dipercaya bisa melakukan lebih dari yang teksnya tunjukkan. Setiap auto-klik tercatat di sheet akun ini, tempat kamu bisa meninjaunya, mencabut kepercayaan, atau mematikan fitur ini kapan saja. Nyalakan hanya untuk akun yang risikonya kamu terima.",
+    en: "Muse Deck will click Allow on muse.ai approval cards for this account — only when the site, action type, or chat is on this account's trust list. Unknown cards are never clicked; they wait in the decision inbox for your one-tap trust choice. Checkout, purchase, payment, order, and price cards are never auto-clicked, even when trusted.\n\nDetection reads the approval card on the page and can misread it — a trusted card could do more than its text suggests. Every auto-click is logged in this account's sheet, where you can review it, remove trust, or turn this off at any time. Do not run another auto-approve watcher on the same account at the same time — two watchers can double-approve. Only turn this on for an account where you accept that risk.",
+    id: "Muse Deck akan mengklik Allow pada kartu persetujuan muse.ai untuk akun ini — hanya bila situs, jenis aksi, atau chat-nya ada di daftar percaya akun ini. Kartu tak dikenal tidak pernah diklik; kartu itu menunggu di kotak keputusan untuk pilihan percaya sekali ketuk darimu. Kartu checkout, pembelian, pembayaran, order, dan harga tidak pernah di-auto-klik, walau dipercaya.\n\nDeteksi membaca kartu persetujuan di halaman dan bisa salah baca — kartu yang dipercaya bisa melakukan lebih dari yang teksnya tunjukkan. Setiap auto-klik tercatat di sheet akun ini, tempat kamu bisa meninjaunya, mencabut kepercayaan, atau mematikan fitur ini kapan saja. Jangan jalankan watcher auto-approve lain di akun yang sama bersamaan — dua watcher bisa double-approve. Nyalakan hanya untuk akun yang risikonya kamu terima.",
   },
   autoApproveWarningConfirm: {
     en: "I understand — turn it on",

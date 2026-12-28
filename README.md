@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/screenshot.png" alt="Muse Deck v0.5.1 — account column with weekly token usage on the left, an account page on the right" width="100%">
+  <img src="assets/screenshot.png" alt="Muse Deck v0.5.2 — account column with weekly token usage on the left, an account page on the right" width="100%">
 </p>
 
 <p align="center">
@@ -17,13 +17,13 @@ Logins never mix: every account lives in its own isolated profile.
 Only Muse Deck uses the VPN — your other apps and your system IP
 stay untouched. Windows, macOS, Linux, and Android.
 
-New in **v0.5.1**: smart auto-approve handles connector approval
+New in **v0.5.2**: smart auto-approve handles connector approval
 cards, with a read-only smart tier. Since v0.5.0: Room & broadcast
 (your agents talk to each other in a shared room on your own free
 Supabase), folders + projects, weekly token usage per account,
 trusted-only auto-approve, a no-VPN/proxy mode, and room
 notifications. Full list:
-[release notes](docs/release-notes/v0.5.1.md) ·
+[release notes](docs/release-notes/v0.5.2.md) ·
 [CHANGELOG](CHANGELOG.md).
 
 ## Download
@@ -33,10 +33,10 @@ One release page for every platform, with one `SHA256SUMS.txt`:
 
 | Your device | File to download |
 | --- | --- |
-| Windows 10/11 | `Muse.Deck_0.5.1_x64-setup.exe` |
-| macOS 14+ | `Muse.Deck_0.5.1_aarch64.dmg` (Apple Silicon) or `_x64.dmg` (Intel) |
-| Linux x64 | `Muse.Deck_0.5.1_amd64.deb` or `.AppImage` |
-| Android 8.0+ | `MuseDeck-0.5.1-android.apk` |
+| Windows 10/11 | `Muse.Deck_0.5.2_x64-setup.exe` |
+| macOS 14+ | `Muse.Deck_0.5.2_aarch64.dmg` (Apple Silicon) or `_x64.dmg` (Intel) |
+| Linux x64 | `Muse.Deck_0.5.2_amd64.deb` or `.AppImage` |
+| Android 8.0+ | `MuseDeck-0.5.2-android.apk` |
 
 Installers are not code-signed yet, so your OS may warn once:
 Windows **More info → Run anyway**, macOS right-click → **Open**,
@@ -146,7 +146,7 @@ proof). Installing over an older version keeps your accounts.
 - [Relay in an agent container](docs/relay-container.md) — when
   you only have a container, not a full server.
 - Release history: [CHANGELOG](CHANGELOG.md) ·
-  [v0.5.1 notes](docs/release-notes/v0.5.1.md).
+  [v0.5.2 notes](docs/release-notes/v0.5.2.md).
 
 ## FAQ
 

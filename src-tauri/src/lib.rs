@@ -791,6 +791,7 @@ fn reevaluate_pending_auto_approve(app: &AppHandle, account_id: &str) {
                 fingerprint: card.fingerprint.clone(),
                 site: card.site.clone(),
                 summary: card.summary.clone(),
+                rank: card.rank,
             };
             match autoapprove::decide(&config, true, &report, &card.chat) {
                 autoapprove::Decision::Click(matched_by) => {
@@ -831,14 +832,20 @@ fn handle_auto_approve_signal(app: &AppHandle, account_id: &str, signal: autoapp
                 return;
             }
             let key = (account_id.to_string(), report.fingerprint.clone());
-            if state.auto_approve_clicked.lock().unwrap().contains(&key)
-                || state
-                    .auto_approve_approved
-                    .lock()
-                    .unwrap()
-                    .contains_key(&key)
-            {
+            if state.auto_approve_clicked.lock().unwrap().contains(&key) {
                 return; // one click per card, ever, per session
+            }
+            // An approved entry whose confirmation never arrived
+            // expires: drop it so the card is decided afresh
+            // instead of staying invisible forever.
+            {
+                let mut approved = state.auto_approve_approved.lock().unwrap();
+                if let Some(entry) = approved.get(&key) {
+                    if entry.expires > std::time::Instant::now() {
+                        return;
+                    }
+                    approved.remove(&key);
+                }
             }
             let config = {
                 let store = state.store.lock().unwrap();
@@ -868,6 +875,7 @@ fn handle_auto_approve_signal(app: &AppHandle, account_id: &str, signal: autoapp
                 summary: report.summary.clone(),
                 checkout: report.is_checkout(),
                 destructive: autoapprove::is_destructive_text(&report.summary),
+                rank: report.rank,
                 first_seen: now_secs(),
             };
             match autoapprove::decide(&config, true, &report, &chat) {

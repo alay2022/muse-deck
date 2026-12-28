@@ -821,7 +821,7 @@ interface ModalOptions {
 
 let modalOpen = false;
 
-// Announcement board (v0.5.1, announcement.ts): forced on every
+// Announcement board (v0.5.2, announcement.ts): forced on every
 // launch, no persisted seen flag — closing hides it only for this
 // session and the rail megaphone reopens it.
 let announcementOpen = false;
@@ -6358,7 +6358,7 @@ function startTourTopic(topic: NonNullable<TourStep["topic"]>) {
 }
 
 // ------------------------------------------------- announcement board
-// v0.5.1 board (announcement.ts): forced on every launch. There is
+// v0.5.2 board (announcement.ts): forced on every launch. There is
 // no persisted "seen" marker anywhere — hideAnnouncementBoard only
 // hides it until the next launch, and the rail megaphone reopens it.
 
@@ -6649,7 +6649,7 @@ async function main() {
     syncOverlayInert();
     (uiLanguage() === "id" ? $("pick-id") : $("pick-en")).focus();
   } else {
-    // Announcement board: forced on EVERY launch of v0.5.1, with
+    // Announcement board: forced on EVERY launch of v0.5.2, with
     // no seen marker — closing it only hides it until next launch
     // and the rail megaphone reopens it. The once-only What's-new
     // tour (existing users updating) waits behind the board; the

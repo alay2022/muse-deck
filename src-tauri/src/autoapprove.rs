@@ -238,6 +238,8 @@ pub const CHECKOUT_KEYWORDS: &[&str] = &[
     "tarik tunai",
     "setor tunai",
     "kirim uang",
+    "berlangganan",
+    "berbayar",
 ];
 
 /// Per-account auto-approve settings, stored on the account.
@@ -402,6 +404,15 @@ pub struct CardReport {
     pub site: String,
     #[serde(default)]
     pub summary: String,
+    /// Button rank from the finder: 3 = Always allow (standing
+    /// grant), never auto-clicked. Default 3 (fail-safe) when a
+    /// report omits it.
+    #[serde(default = "default_rank")]
+    pub rank: u8,
+}
+
+fn default_rank() -> u8 {
+    3
 }
 
 impl CardReport {
@@ -609,7 +620,7 @@ const WRITE_VERBS: &[&str] = &[
     "mengakses akun",
     "accept",
     "accepting",
-            "close",
+    "close",
     "closing",
     "label",
     "labeling",
@@ -643,7 +654,7 @@ const WRITE_VERBS: &[&str] = &[
     "rsvp",
     "terima",
     "menerima",
-            "tutup",
+    "tutup",
     "menutup",
     "rapikan",
     "merapikan",
@@ -659,6 +670,27 @@ const WRITE_VERBS: &[&str] = &[
     "melaporkan",
     "tetapkan",
     "menetapkan",
+    "disable",
+    "disabling",
+    "export",
+    "exporting",
+    "unsubscribe",
+    "unfollow",
+    "sign in",
+    "log in",
+    "login",
+    "modify",
+    "modifying",
+    "reserve",
+    "reserving",
+    "clear",
+    "kirimkan",
+    "tambahkan",
+    "perbarui",
+    "memperbarui",
+    "matikan",
+    "ganti",
+    "mengganti",
 ];
 const SERVICE_NOUNS: &[&str] = &[
     "connector",
@@ -895,6 +927,11 @@ pub fn decide(
             checkout: card.is_checkout(),
         };
     }
+    // Always allow is a standing grant: never auto-clicked,
+    // smart or trusted. The card waits in the inbox.
+    if card.rank >= 3 {
+        return Decision::Pending { checkout: false };
+    }
     // Site trust was granted from an open-site/download card; it
     // must not silently cover send/post/upload to that site.
     if !card.site.is_empty()
@@ -963,6 +1000,7 @@ pub struct PendingCard {
     pub checkout: bool,
     /// Destructive wording: never auto-clicked, no trust offer.
     pub destructive: bool,
+    pub rank: u8,
     pub first_seen: u64,
 }
 
@@ -1123,7 +1161,7 @@ const PAGE_CORE: &str = r#"
   var CONTEXT = /(allow|approve|permission|izinkan|setujui|persetujuan)/;
   var STRONG_CONTEXT = /(needs? (your )?approval|approval required|waiting for (your )?approval|permission|membutuhkan persetujuan|perlu persetujuan|menunggu persetujuan|meminta izin|izin untuk)/;
   var MARKER = '[data-testid="hatch-inline-approval-card"]';
-  var CHECKOUT = /(^|[^a-z0-9])(checkout|buy|buying|purchase|purchasing|pay|paying|payment|paid|order|ordering|price|pricing|cart|billing|invoice|refund|subscribe|subscription|credit card|debit card|bank transfer|charge|charged|top up|total due|amount due|beli|membeli|pembelian|bayar|membayar|pembayaran|harga|keranjang|tagihan|langganan|pesan sekarang|kasir|transaksi|transfer uang|transfer dana|kartu kredit|kartu debit|transfer funds|donate|donation|donating|withdraw|withdrawal|deposit|send money|wire transfer|donasi|sumbangan|tarik tunai|setor tunai|kirim uang)([^a-z0-9]|$)/;
+  var CHECKOUT = /(^|[^a-z0-9])(checkout|buy|buying|purchase|purchasing|pay|paying|payment|paid|order|ordering|price|pricing|cart|billing|invoice|refund|subscribe|subscription|credit card|debit card|bank transfer|charge|charged|top up|total due|amount due|beli|membeli|pembelian|bayar|membayar|pembayaran|harga|keranjang|tagihan|langganan|pesan sekarang|kasir|transaksi|transfer uang|transfer dana|kartu kredit|kartu debit|transfer funds|donate|donation|donating|withdraw|withdrawal|deposit|send money|wire transfer|donasi|sumbangan|tarik tunai|setor tunai|kirim uang|berlangganan|berbayar)([^a-z0-9]|$)/;
   var CURRENCY = /(^|[^a-z0-9])(rp|idr|usd|eur|sgd|\$|€|£)\s?[0-9]|[0-9]\s?(ribu|juta|dollars?|dolar)([^a-z0-9]|$)/;
 
   function visible(el) {
@@ -1138,8 +1176,9 @@ const PAGE_CORE: &str = r#"
   }
 
   function label(el) {
-    var raw = (el.getAttribute && (el.getAttribute('aria-label') ||
-      el.getAttribute('title'))) || el.innerText || el.textContent || '';
+    var raw = el.innerText || el.textContent ||
+      (el.getAttribute && (el.getAttribute('aria-label') ||
+      el.getAttribute('title'))) || '';
     return raw.trim().toLowerCase().replace(/\s+/g, ' ');
   }
 
@@ -1156,7 +1195,7 @@ const PAGE_CORE: &str = r#"
 
   function fingerprint(text) {
     var h1 = 0x811c9dc5, h2 = 0x01000193;
-    var s = text.toLowerCase() + '|' + location.pathname;
+    var s = text.toLowerCase().replace(/[0-9]+/g, '#') + '|' + location.pathname;
     for (var i = 0; i < s.length; i++) {
       var c = s.charCodeAt(i);
       h1 = Math.imul(h1 ^ c, 0x01000193);
@@ -1290,7 +1329,7 @@ const PAGE_CORE: &str = r#"
       if (!marked && !strong && !CONTEXT.test(lower)) continue;
       if (!marked && rank === 2 && !strong) continue;
       var inLog = !!(allowBtn.closest && allowBtn.closest('[role="log"]'));
-      if (inLog && !marked && !strong) continue;
+      if (inLog && !marked) continue;
       var existing = -1;
       for (var k = 0; k < cards.length; k++) {
         if (cards[k].container === container) { existing = k; break; }
@@ -1384,6 +1423,7 @@ pub fn init_script(enabled_seed: bool, allow_loopback: bool) -> String {
       queue.push(['card', {{
         fingerprint: card.fingerprint,
         site: siteIn(card.text),
+        rank: card.rank,
         summary: card.text.slice(0, 4000)
       }}]);
     }}
@@ -1464,7 +1504,7 @@ pub fn click_script(
   }}
   var DESTRUCTIVE = /(^|[^a-z0-9])(delete|deleting|remove all|erase|remove permanently|destroy|format|uninstall|revoke|wipe|drop table|terminate|disconnect|unlink|password|credential|secret key|api key|hapus|hapus permanen|menghapus|hapus semua|cabut akses|putuskan koneksi|hapus akun|kata sandi|kredensial|kunci rahasia|remove|removing|kick|ban|purge|clear all|empty trash|keluarkan|blokir|memblokir)([^a-z0-9]|$)/;
   function isDestructive(text) {{ return DESTRUCTIVE.test(text.toLowerCase()); }}
-  var WRITE = /(^|[^a-z0-9])(send|post|publish|upload|share|create|update|edit|delete|remove|reply|comment|invite|add|move|rename|archive|mark|star|follow|join|connect|grant|authorize|save|write|compose|kirim|mengirim|posting|memposting|unggah|mengunggah|bagikan|membagikan|buat|membuat|ubah|mengubah|hapus|menghapus|balas|membalas|komentar|undang|mengundang|tambah|menambah|pindah|memindahkan|simpan|menyimpan|tulis|menulis|hubungkan|menghubungkan|ikuti|mengikuti|gabung|bergabung|tandai|menandai|arsipkan|mengarsipkan|sending|uploading|sharing|creating|updating|editing|replying|commenting|inviting|adding|moving|renaming|archiving|marking|following|joining|connecting|granting|authorizing|saving|writing|composing|book|booking|schedule|scheduling|forward|forwarding|merge|merging|enable|enabling|change|changing|cancel|canceling|cancelling|transfer|transferring|run|running|execute|executing|charge|charging|authorize access|grant access|jadwalkan|menjadwalkan|teruskan|meneruskan|gabungkan|mengaktifkan|aktifkan|batalkan|membatalkan|jalankan|menjalankan|eksekusi|mengakses akun|accept|accepting|close|closing|label|labeling|organise|organising|organize|organizing|submit|submitting|install|installing|respond|responding|react|reacting|pin|pinning|unpin|mute|muting|unmute|block|blocking|unblock|report|reporting|vote|voting|assign|assigning|rsvp|terima|menerima|tutup|menutup|rapikan|merapikan|ajukan|mengajukan|pasang|memasang|beri label|keluarkan|blokir|memblokir|laporkan|melaporkan|tetapkan|menetapkan)([^a-z0-9]|$)/;
+  var WRITE = /(^|[^a-z0-9])(send|post|publish|upload|share|create|update|edit|delete|remove|reply|comment|invite|add|move|rename|archive|mark|star|follow|join|connect|grant|authorize|save|write|compose|kirim|mengirim|posting|memposting|unggah|mengunggah|bagikan|membagikan|buat|membuat|ubah|mengubah|hapus|menghapus|balas|membalas|komentar|undang|mengundang|tambah|menambah|pindah|memindahkan|simpan|menyimpan|tulis|menulis|hubungkan|menghubungkan|ikuti|mengikuti|gabung|bergabung|tandai|menandai|arsipkan|mengarsipkan|sending|uploading|sharing|creating|updating|editing|replying|commenting|inviting|adding|moving|renaming|archiving|marking|following|joining|connecting|granting|authorizing|saving|writing|composing|book|booking|schedule|scheduling|forward|forwarding|merge|merging|enable|enabling|change|changing|cancel|canceling|cancelling|transfer|transferring|run|running|execute|executing|charge|charging|authorize access|grant access|jadwalkan|menjadwalkan|teruskan|meneruskan|gabungkan|mengaktifkan|aktifkan|batalkan|membatalkan|jalankan|menjalankan|eksekusi|mengakses akun|accept|accepting|close|closing|label|labeling|organise|organising|organize|organizing|submit|submitting|install|installing|respond|responding|react|reacting|pin|pinning|unpin|mute|muting|unmute|block|blocking|unblock|report|reporting|vote|voting|assign|assigning|rsvp|terima|menerima|tutup|menutup|rapikan|merapikan|ajukan|mengajukan|pasang|memasang|beri label|keluarkan|blokir|memblokir|laporkan|melaporkan|tetapkan|menetapkan|disable|disabling|export|exporting|unsubscribe|unfollow|sign in|log in|login|modify|modifying|reserve|reserving|clear|kirimkan|tambahkan|perbarui|memperbarui|matikan|ganti|mengganti)([^a-z0-9]|$)/;
   var readOnlyGuard = {read_only};
   var target = {fp_json};
   var probe = {probe_json};
@@ -1477,9 +1517,16 @@ pub fn click_script(
     if (probe && card.text.indexOf(probe) < 0) break;
     if (isCheckout(card.text)) break;
     if (isDestructive(card.text)) break;
+    if (card.rank >= 3) break;
     if (readOnlyGuard && WRITE.test(card.text.toLowerCase())) break;
+    try {{
+      if (localStorage.getItem('__museDeckAutoApprove') !== '1') break;
+    }} catch (e) {{ break; }}
     window.__museDeckAutoApproveClicked[target] = true;
-    card.allowBtn.click();
+    try {{ card.allowBtn.click(); }} catch (e) {{
+      window.__museDeckAutoApproveClicked[target] = false;
+      break;
+    }}
     send('clicked', {{ fingerprint: target }});
     return;
   }}
@@ -1509,6 +1556,7 @@ mod tests {
             fingerprint: "abc123".to_string(),
             site: site_of(summary),
             summary: summary.to_string(),
+            rank: 0,
         }
         .sanitized()
         .unwrap()
@@ -1874,6 +1922,7 @@ mod tests {
             fingerprint: "abc123".to_string(),
             site: "example.com".to_string(),
             summary: "Allow Muse to do something else? Allow Deny".to_string(),
+            rank: 0,
         }
         .sanitized()
         .unwrap();

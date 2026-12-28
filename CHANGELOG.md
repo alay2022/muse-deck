@@ -3,6 +3,16 @@
 All notable changes to Muse Deck. Release downloads and checksums are on
 [GitHub Releases](https://github.com/moccalatte/muse-deck/releases).
 
+## v0.5.2
+
+- **Auto-approve hardening** — Always allow (a standing grant)
+  is never auto-clicked, smart or trusted; more write verbs
+  veto the smart tier (disable/export/sign-in/modify and
+  Indonesian forms); unmarked cards inside the transcript are
+  ignored; button labels are read from visible text; the click
+  script re-checks the on/off flag; expired approvals are
+  decided afresh instead of staying invisible.
+
 ## v0.5.1
 
 - **Auto-approve handles connector cards** — marked approval

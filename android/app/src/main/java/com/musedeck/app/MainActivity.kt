@@ -504,7 +504,7 @@ class MainActivity : AppCompatActivity() {
     private var agentProbeCursor: Int = 0
     private var tourMode: TourMode = TourMode.FIRST_RUN
     private var pendingWhatsNew: Boolean = false
-    // Papan pengumuman v0.5.1: paksa tampil tiap aplikasi dibuka,
+    // Papan pengumuman v0.5.2: paksa tampil tiap aplikasi dibuka,
     // tanpa penanda "sudah dilihat" — tutup hanya untuk sesi ini,
     // tombol ✨ di header Chat membukanya lagi (AnnouncementBoard.kt).
     private var announcementDialog: AlertDialog? = null
@@ -1517,7 +1517,7 @@ class MainActivity : AppCompatActivity() {
             pendingRoomDmPeer = null
             openRoomFromNotification(slug, dmPeer)
         }
-        // Papan pengumuman v0.5.1 dipaksa tampil tiap launch.
+        // Papan pengumuman v0.5.2 dipaksa tampil tiap launch.
         // Tour pertama (pengguna baru) jalan dulu supaya papan
         // dibaca dalam bahasa pilihan dan tidak menumpuk tour;
         // tour "Yang baru" sekali-tampil menunggu di belakang
@@ -2563,14 +2563,14 @@ class MainActivity : AppCompatActivity() {
             }
         bellFrame.addView(bellBadge)
         header.addView(bellFrame)
-        // Tombol kecil papan pengumuman v0.5.1: papan dipaksa
+        // Tombol kecil papan pengumuman v0.5.2: papan dipaksa
         // tampil tiap launch, tombol ini membukanya lagi sesudah
         // ditutup (tutup hanya untuk sesi ini).
         header.addView(navButton(
             "✨",
             s(
-                "Yang baru di v0.5.1 — buka papan pengumuman",
-                "What's new in v0.5.1 — open the announcement board"
+                "Yang baru di v0.5.2 — buka papan pengumuman",
+                "What's new in v0.5.2 — open the announcement board"
             )
         ) { showAnnouncementBoard() })
         content.addView(header)
@@ -18196,7 +18196,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Papan pengumuman v0.5.1: dipaksa tampil tiap aplikasi
+     * Papan pengumuman v0.5.2: dipaksa tampil tiap aplikasi
      * dibuka, tanpa penanda "sudah dilihat" tersimpan. Menutup
      * (tombol Tutup / Back / ketuk luar) hanya menyembunyikan
      * untuk sesi ini; launch berikutnya tampil lagi, dan tombol
@@ -18266,11 +18266,11 @@ class MainActivity : AppCompatActivity() {
             label(
                 s(
                     "Papan ini tampil tiap kamu membuka Muse Deck " +
-                        "v0.5.1. Menutupnya hanya menyembunyikan " +
+                        "v0.5.2. Menutupnya hanya menyembunyikan " +
                         "untuk sekarang — buka lagi kapan saja " +
                         "lewat tombol ✨ di atas tab Chat.",
                     "This board shows every time you open Muse " +
-                        "Deck v0.5.1. Closing it only hides it " +
+                        "Deck v0.5.2. Closing it only hides it " +
                         "for now — reopen it any time with the " +
                         "✨ button above the Chat tab."
                 ),
@@ -18280,8 +18280,8 @@ class MainActivity : AppCompatActivity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle(
                 s(
-                    "Selamat datang di Muse Deck v0.5.1",
-                    "Welcome to Muse Deck v0.5.1"
+                    "Selamat datang di Muse Deck v0.5.2",
+                    "Welcome to Muse Deck v0.5.2"
                 )
             )
             .setView(ScrollView(this).apply { addView(container) })
@@ -20367,7 +20367,8 @@ class MainActivity : AppCompatActivity() {
                 val report = ApprovalCard(
                     fingerprint = payload.optString("fingerprint"),
                     site = payload.optString("site"),
-                    summary = payload.optString("summary")
+                    summary = payload.optString("summary"),
+                    rank = payload.optInt("rank", 3)
                 ).sanitized() ?: return
                 val key = accountId to report.fingerprint
                 if (key in clickedAutoApprove ||

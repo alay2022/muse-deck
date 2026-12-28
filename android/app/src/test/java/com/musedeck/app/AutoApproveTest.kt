@@ -20,7 +20,7 @@ class AutoApproveTest {
         val site = summary.split(Regex("\\s+"))
             .map { it.trim { c -> !c.isLetterOrDigit() && c != '.' && c != '-' } }
             .firstNotNullOfOrNull { sanitizeTrustSite(it) } ?: ""
-        return ApprovalCard("abc123", site, summary).sanitized()!!
+        return ApprovalCard("abc123", site, summary, rank = 0).sanitized()!!
     }
 
     @Test

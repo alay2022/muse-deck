@@ -79,10 +79,32 @@ class AutoApproveTest {
                 card("Allow Muse to open example.org? Allow Deny"), "/chat/x")
         )
         assertEquals(
+            AutoApproveDecision.Click(AutoApproveMatchedBy.SMART),
+            autoApproveDecide(smart, true,
+                card("List issues on GitHub? Allow Deny"), "/chat/x")
+        )
+        assertEquals(
+            AutoApproveDecision.Pending(checkout = false),
+            autoApproveDecide(smart, true,
+                card("Send email via Gmail? Send Don't send"), "/chat/x")
+        )
+        assertEquals(
             AutoApproveDecision.Pending(checkout = false),
             autoApproveDecide(smart, true,
                 card("Allow Muse to post this update? Allow Deny"), "/chat/x")
         )
+        for (text in listOf(
+            "Check Gmail, then sending email to the team? Allow Deny",
+            "View GitHub issue and merge it? Allow Deny",
+            "Open Gmail and create a filter? Allow Deny",
+            "Download the report and run the installer? Allow Deny"
+        )) {
+            assertEquals(
+                text,
+                AutoApproveDecision.Pending(checkout = false),
+                autoApproveDecide(smart, true, card(text), "/chat/x")
+            )
+        }
         assertEquals(
             AutoApproveDecision.Pending(checkout = false),
             autoApproveDecide(smart, true,
@@ -182,6 +204,11 @@ class AutoApproveTest {
             "Allow Muse to upload the photo?" to "upload",
             "Izinkan Muse unggah foto?" to "upload",
             "Allow Muse to use this connector?" to "connector",
+            "List issues on GitHub? Allow Deny" to "connector-read",
+            "Read email in Gmail? Allow Deny" to "connector-read",
+            "Check your calendar? Allow Deny" to "connector-read",
+            "Cek kalender kamu? Izinkan Tolak" to "connector-read",
+            "Send email via Gmail? Send Don't send" to "send-email",
             "Izinkan Muse memakai konektor ini?" to "connector",
             "Allow Muse to access your device?" to "device",
             "Izinkan Muse mengakses perangkat?" to "device"
@@ -301,6 +328,10 @@ class AutoApproveTest {
             "abc123", "Allow Muse to open example.com?"
         )
         assertTrue(click.contains("isCheckout(card.text)"))
+        assertTrue(click.contains("isDestructive(card.text)"))
+        assertTrue(click.contains("readOnlyGuard && WRITE.test"))
+        assertTrue(init.contains("hatch-inline-approval-card"))
+        assertTrue(init.contains("ACTION_ALLOW"))
         assertTrue(
             click.contains("__museDeckAutoApproveClicked[target] = true")
         )

@@ -24,8 +24,11 @@
 //! re-verifies the visible pair, the reported text, and the
 //! checkout guard before clicking Allow exactly once.
 //!
-//! Detection is heuristic — muse.ai exposes no approval API and
-//! its real card DOM is not yet verified against this script. A
+//! Detection is heuristic — muse.ai exposes no approval API. Cards
+//! Muse marks as approval cards are recognised wherever they sit
+//! (connector cards live inline in the transcript and may label
+//! buttons with the action, e.g. Send / Don't send); unmarked
+//! pairs need explicit approval wording. A
 //! card that does not match the pair/container/context rules is
 //! simply left for the user, which is the safe failure mode.
 
@@ -44,7 +47,7 @@ pub const LOG_CAP: usize = 200;
 /// Pending unknown cards kept per account.
 pub const PENDING_CAP: usize = 20;
 /// Card summary length kept for the inbox and the log.
-pub const SUMMARY_CAP: usize = 240;
+pub const SUMMARY_CAP: usize = 600;
 
 /// The fixed action categories a card can be classified into,
 /// derived from card text by `category_for`. Anything that does
@@ -61,6 +64,7 @@ pub const CATEGORIES: &[&str] = &[
     "download",
     "upload",
     "connector",
+    "connector-read",
     "device",
 ];
 
@@ -71,7 +75,19 @@ pub const CATEGORIES: &[&str] = &[
 const CATEGORY_RULES: &[(&str, &[&str])] = &[
     (
         "send-email",
-        &["email", "e-mail", "surel", "gmail", "outlook"],
+        &[
+            "send email",
+            "send an email",
+            "sending email",
+            "send e-mail",
+            "reply to email",
+            "kirim email",
+            "mengirim email",
+            "balas email",
+            "kirim surel",
+            "mengirim surel",
+            "balas surel",
+        ],
     ),
     (
         "send-message",
@@ -180,6 +196,9 @@ pub const CHECKOUT_KEYWORDS: &[&str] = &[
     "credit card",
     "debit card",
     "bank transfer",
+    "charge",
+    "charged",
+    "top up",
     "total due",
     "amount due",
     // Indonesian
@@ -410,18 +429,235 @@ impl CardReport {
     }
 }
 
+/// Read-only connector actions (check a calendar, read email,
+/// list issues) are the low-risk connector tier: smart mode may
+/// auto-approve them, while connector writes still need trust.
+/// A card only counts as read when it names a service/connector
+/// and a read verb, and no write verb anywhere — "read and
+/// reply", "mark as read", and "send email via Gmail" are
+/// writes. Keep in sync with `AutoApprove.kt`.
+const READ_VERBS: &[&str] = &[
+    "read",
+    "search",
+    "list",
+    "view",
+    "check",
+    "fetch",
+    "show",
+    "see",
+    "look up",
+    "find",
+    "baca",
+    "membaca",
+    "cari",
+    "mencari",
+    "lihat",
+    "melihat",
+    "cek",
+    "periksa",
+    "memeriksa",
+    "tampilkan",
+    "menampilkan",
+];
+const WRITE_VERBS: &[&str] = &[
+    "send",
+    "post",
+    "publish",
+    "upload",
+    "share",
+    "create",
+    "update",
+    "edit",
+    "delete",
+    "remove",
+    "reply",
+    "comment",
+    "invite",
+    "add",
+    "move",
+    "rename",
+    "archive",
+    "mark",
+    "star",
+    "follow",
+    "join",
+    "connect",
+    "grant",
+    "authorize",
+    "save",
+    "write",
+    "compose",
+    "download",
+    "kirim",
+    "mengirim",
+    "posting",
+    "memposting",
+    "unggah",
+    "mengunggah",
+    "bagikan",
+    "membagikan",
+    "buat",
+    "membuat",
+    "ubah",
+    "mengubah",
+    "hapus",
+    "menghapus",
+    "balas",
+    "membalas",
+    "komentar",
+    "undang",
+    "mengundang",
+    "tambah",
+    "menambah",
+    "pindah",
+    "memindahkan",
+    "simpan",
+    "menyimpan",
+    "tulis",
+    "menulis",
+    "hubungkan",
+    "menghubungkan",
+    "ikuti",
+    "mengikuti",
+    "gabung",
+    "bergabung",
+    "tandai",
+    "menandai",
+    "arsipkan",
+    "mengarsipkan",
+    "unduh",
+    "mengunduh",
+    "sending",
+    "uploading",
+    "sharing",
+    "creating",
+    "updating",
+    "editing",
+    "replying",
+    "commenting",
+    "inviting",
+    "adding",
+    "moving",
+    "renaming",
+    "archiving",
+    "marking",
+    "following",
+    "joining",
+    "connecting",
+    "granting",
+    "authorizing",
+    "saving",
+    "writing",
+    "composing",
+    "downloading",
+    "book",
+    "booking",
+    "schedule",
+    "scheduling",
+    "forward",
+    "forwarding",
+    "merge",
+    "merging",
+    "enable",
+    "enabling",
+    "change",
+    "changing",
+    "cancel",
+    "canceling",
+    "cancelling",
+    "transfer",
+    "transferring",
+    "run",
+    "running",
+    "execute",
+    "executing",
+    "charge",
+    "charging",
+    "authorize access",
+    "grant access",
+    "jadwalkan",
+    "menjadwalkan",
+    "teruskan",
+    "meneruskan",
+    "gabungkan",
+    "mengaktifkan",
+    "aktifkan",
+    "batalkan",
+    "membatalkan",
+    "jalankan",
+    "menjalankan",
+    "eksekusi",
+    "mengakses akun",
+];
+const SERVICE_NOUNS: &[&str] = &[
+    "connector",
+    "konektor",
+    "integration",
+    "integrasi",
+    "mcp",
+    "plugin",
+    "gmail",
+    "outlook",
+    "email",
+    "e-mail",
+    "surel",
+    "calendar",
+    "kalender",
+    "drive",
+    "docs",
+    "sheets",
+    "github",
+    "gitlab",
+    "notion",
+    "slack",
+    "discord",
+    "whatsapp",
+    "telegram",
+    "threads",
+    "instagram",
+    "facebook",
+    "spotify",
+    "youtube",
+    "maps",
+    "contacts",
+    "kontak",
+];
+
+fn is_connector_read(lower: &str) -> bool {
+    READ_VERBS.iter().any(|v| contains_word(lower, v))
+        && SERVICE_NOUNS.iter().any(|n| contains_word(lower, n))
+        && !WRITE_VERBS.iter().any(|v| contains_word(lower, v))
+}
+
 /// Derive the fixed action category from card text. A card that
 /// names a site but matches no keyword is "open-site" (the
 /// common "Allow Muse to open example.com?" shape). No match at
 /// all = unknown = untrusted by category.
 pub fn category_for(text: &str, names_site: bool) -> Option<&'static str> {
     let lower = text.to_ascii_lowercase();
+    if is_connector_read(&lower) {
+        return Some("connector-read");
+    }
     for (category, keywords) in CATEGORY_RULES {
         if keywords.iter().any(|kw| contains_word(&lower, kw)) {
             return Some(category);
         }
     }
-    if names_site {
+    // A service/connector card with no narrower category is a
+    // connector card (trusted-connector covers it), never a
+    // plain open-site card. Opening a service with no write
+    // verb is read-tier.
+    if SERVICE_NOUNS.iter().any(|n| contains_word(&lower, n)) {
+        if ["open", "buka", "membuka"]
+            .iter()
+            .any(|v| contains_word(&lower, v))
+            && !WRITE_VERBS.iter().any(|v| contains_word(&lower, v))
+        {
+            return Some("connector-read");
+        }
+        return Some("connector");
+    }
+    if names_site && !WRITE_VERBS.iter().any(|v| contains_word(&lower, v)) {
         return Some("open-site");
     }
     None
@@ -498,6 +734,8 @@ fn contains_word(lower: &str, needle: &str) -> bool {
 pub fn is_destructive_text(text: &str) -> bool {
     const WORDS: &[&str] = &[
         "delete",
+        "deleting",
+        "remove all",
         "erase",
         "remove permanently",
         "destroy",
@@ -507,14 +745,19 @@ pub fn is_destructive_text(text: &str) -> bool {
         "wipe",
         "drop table",
         "terminate",
+        "disconnect",
+        "unlink",
         "password",
         "credential",
         "secret key",
         "api key",
+        "hapus",
         "hapus permanen",
         "menghapus",
         "hapus semua",
         "cabut akses",
+        "putuskan koneksi",
+        "hapus akun",
         "kata sandi",
         "kredensial",
         "kunci rahasia",
@@ -580,11 +823,13 @@ pub fn decide(
         return Decision::Click(MatchedBy::Site);
     }
     if let Some(category) = card.category() {
-        if config
-            .trusted_categories
-            .iter()
-            .any(|trusted| trusted == category)
-        {
+        // Trusting "connector" (the older, broader entry) also
+        // covers the read tier; trusting "connector-read" never
+        // covers connector writes.
+        if config.trusted_categories.iter().any(|trusted| {
+            trusted == category
+                || (category == "connector-read" && trusted == "connector")
+        }) {
             return Decision::Click(MatchedBy::Category);
         }
     }
@@ -596,9 +841,21 @@ pub fn decide(
     {
         return Decision::Click(MatchedBy::Chat);
     }
-    // Smart tier: only plainly low-risk categories auto-approve.
-    // External/destructive/money already gated above or by trust.
-    if config.smart && matches!(card.category(), Some("open-site") | Some("download")) {
+    // Smart tier: only plainly low-risk categories auto-approve,
+    // and only with no write verb anywhere in the summary (an
+    // "open site" card that also creates/sends/runs is a write).
+    // Download itself is the one allowed write verb.
+    let summary_lower = card.summary.to_ascii_lowercase();
+    let smart_write_veto = WRITE_VERBS
+        .iter()
+        .filter(|v| !matches!(**v, "download" | "downloading" | "unduh" | "mengunduh"))
+        .any(|v| contains_word(&summary_lower, v));
+    if config.smart && !smart_write_veto
+        && matches!(
+            card.category(),
+            Some("open-site") | Some("download") | Some("connector-read")
+        )
+    {
         return Decision::Click(MatchedBy::Smart);
     }
     Decision::Pending { checkout: false }
@@ -769,10 +1026,15 @@ fn percent_decode(raw: &str) -> Option<String> {
 /// inside one bounded container with approval wording, never
 /// inside a `role="log"` transcript, never the page body.
 const PAGE_CORE: &str = r#"
-  var ALLOW = /^(allow|approve|accept|always allow|allow once|izinkan|setujui|terima|selalu izinkan)\b/;
-  var DENY = /^(deny|reject|decline|tolak|batalkan)\b/;
+  var ALLOW_ONCE = /^(allow once|approve once|izinkan sekali|setujui sekali)\b/;
+  var ALLOW = /^(allow|approve|accept|izinkan|setujui|terima)\b/;
+  var ALLOW_ALWAYS = /^(always allow|always approve|selalu izinkan|selalu setujui)\b/;
+  var ACTION_ALLOW = /^(send|post|publish|share|reply|comment|create|update|edit|add|invite|join|follow|connect|grant|authorize|kirim|posting|publikasikan|bagikan|balas|komentar|buat|ubah|tambah|undang|gabung|ikuti|hubungkan)\b/;
+  var DENY = /^(deny|reject|decline|cancel|not now|skip|dismiss|no|don't|do not|tolak|batalkan|batal|lewati|nanti saja|tidak|jangan)\b/;
   var CONTEXT = /(allow|approve|permission|izinkan|setujui|persetujuan)/;
-  var CHECKOUT = /(^|[^a-z0-9])(checkout|buy|buying|purchase|purchasing|pay|paying|payment|paid|order|ordering|price|pricing|cart|billing|invoice|refund|subscribe|subscription|credit card|debit card|bank transfer|total due|amount due|beli|membeli|pembelian|bayar|membayar|pembayaran|harga|keranjang|tagihan|langganan|pesan sekarang|kasir|transaksi|transfer uang|transfer dana|kartu kredit|kartu debit)([^a-z0-9]|$)/;
+  var STRONG_CONTEXT = /(needs? (your )?approval|approval required|waiting for (your )?approval|permission|membutuhkan persetujuan|perlu persetujuan|menunggu persetujuan|meminta izin|izin untuk)/;
+  var MARKER = '[data-testid="hatch-inline-approval-card"]';
+  var CHECKOUT = /(^|[^a-z0-9])(checkout|buy|buying|purchase|purchasing|pay|paying|payment|paid|order|ordering|price|pricing|cart|billing|invoice|refund|subscribe|subscription|credit card|debit card|bank transfer|charge|charged|top up|total due|amount due|beli|membeli|pembelian|bayar|membayar|pembayaran|harga|keranjang|tagihan|langganan|pesan sekarang|kasir|transaksi|transfer uang|transfer dana|kartu kredit|kartu debit)([^a-z0-9]|$)/;
   var CURRENCY = /(^|[^a-z0-9])(rp|idr|usd|eur|sgd|\$|€|£)\s?[0-9]|[0-9]\s?(ribu|juta|dollars?|dolar)([^a-z0-9]|$)/;
 
   function visible(el) {
@@ -841,55 +1103,115 @@ const PAGE_CORE: &str = r#"
     return '';
   }
 
-  // Find approval cards: a visible Allow button whose smallest
-  // ancestor container also holds a visible Deny button, with
-  // bounded card text and approval wording. One entry per card.
+  // Least privilege first: Allow once beats plain Allow, which
+  // beats an action label (Send, Post, ...), which beats
+  // Always allow (a standing grant, only when nothing narrower
+  // is offered). -1 = not an approval button at all.
+  function allowRank(text) {
+    if (!text || text.length > 40) return -1;
+    if (ALLOW_ONCE.test(text)) return 0;
+    if (ALLOW.test(text)) return 1;
+    if (ACTION_ALLOW.test(text)) return 2;
+    if (ALLOW_ALWAYS.test(text)) return 3;
+    return -1;
+  }
+
+  // Find approval cards. Connector/action cards often label the
+  // buttons with the action itself (Send / Don't send) and sit
+  // inline in the chat transcript, so: a card Muse marks with
+  // the approval testid is trusted as a card wherever it sits;
+  // an unmarked action-labelled pair, or any pair inside the
+  // transcript, needs explicit approval wording in the card
+  // text. A container holding more than one Deny is a combined
+  // card whose items cannot be told apart here: left alone.
   function findCards() {
     var buttons = document.querySelectorAll('button, [role="button"]');
     var cards = [];
-    var seenContainers = [];
     for (var i = 0; i < buttons.length && i < 600; i++) {
       var allowBtn = buttons[i];
       if (!visible(allowBtn)) continue;
-      var text = label(allowBtn);
-      if (!text || text.length > 40 || !ALLOW.test(text)) continue;
-      if (allowBtn.closest && allowBtn.closest('[role="log"]')) continue;
+      var rank = allowRank(label(allowBtn));
+      if (rank < 0) continue;
+      var markedRoot = allowBtn.closest ? allowBtn.closest(MARKER) : null;
+      if (markedRoot) {
+        var rootButtons = markedRoot.querySelectorAll('button, [role="button"]');
+        if (rootButtons.length > 16) continue;
+        var rootDenies = 0;
+        for (var d = 0; d < rootButtons.length; d++) {
+          if (rootButtons[d] === allowBtn || !visible(rootButtons[d])) continue;
+          var denyLabel = label(rootButtons[d]);
+          if (denyLabel && denyLabel.length <= 40 && DENY.test(denyLabel)) rootDenies++;
+        }
+        if (rootDenies !== 1) continue;
+        var rootText = normalize(markedRoot.innerText || markedRoot.textContent || '');
+        if (rootText.length < 10 || rootText.length > 4000) continue;
+        var seenRoot = -1;
+        for (var q = 0; q < cards.length; q++) {
+          if (cards[q].container === markedRoot) { seenRoot = q; break; }
+        }
+        var rootEntry = {
+          container: markedRoot,
+          allowBtn: allowBtn,
+          rank: rank,
+          text: rootText,
+          fingerprint: fingerprint(rootText)
+        };
+        if (seenRoot >= 0) {
+          if (rank < cards[seenRoot].rank) cards[seenRoot] = rootEntry;
+          continue;
+        }
+        cards.push(rootEntry);
+        if (cards.length >= 5) break;
+        continue;
+      }
       var node = allowBtn.parentElement;
       var container = null;
-      var denyBtn = null;
+      var denyCount = 0;
       for (var depth = 0; node && depth < 10; depth++) {
         if (node === document.body || node === document.documentElement) break;
         var inner = node.querySelectorAll('button, [role="button"]');
-        if (inner.length > 8) break;
-        var found = null;
+        var markedNode = node.matches && node.matches(MARKER);
+        if (inner.length > 8 && !markedNode) break;
+        if (inner.length > 16) break;
+        var found = 0;
         for (var j = 0; j < inner.length; j++) {
           if (inner[j] === allowBtn || !visible(inner[j])) continue;
           var denyText = label(inner[j]);
-          if (denyText && denyText.length <= 40 && DENY.test(denyText)) {
-            found = inner[j];
-            break;
-          }
+          if (denyText && denyText.length <= 40 && DENY.test(denyText)) found++;
         }
-        if (found) {
+        if (found > 0) {
           container = node;
-          denyBtn = found;
+          denyCount = found;
           break;
         }
         node = node.parentElement;
       }
-      if (!container || !denyBtn) continue;
-      if (seenContainers.indexOf(container) >= 0) continue;
-      if (container.closest && container.closest('[role="log"]')) continue;
+      if (!container || denyCount !== 1) continue;
       var cardText = normalize(container.innerText || container.textContent || '');
-      if (cardText.length < 10 || cardText.length > 4000) continue;
-      if (!CONTEXT.test(cardText.toLowerCase())) continue;
-      seenContainers.push(container);
-      cards.push({
+      if (cardText.length < 10 || cardText.length > 1200) continue;
+      var lower = cardText.toLowerCase();
+      var marked = !!(allowBtn.closest && allowBtn.closest(MARKER));
+      var strong = STRONG_CONTEXT.test(lower);
+      if (!marked && !strong && !CONTEXT.test(lower)) continue;
+      if (!marked && rank === 2 && !strong) continue;
+      var inLog = !!(allowBtn.closest && allowBtn.closest('[role="log"]'));
+      if (inLog && !marked && !strong) continue;
+      var existing = -1;
+      for (var k = 0; k < cards.length; k++) {
+        if (cards[k].container === container) { existing = k; break; }
+      }
+      var entry = {
         container: container,
         allowBtn: allowBtn,
+        rank: rank,
         text: cardText,
         fingerprint: fingerprint(cardText)
-      });
+      };
+      if (existing >= 0) {
+        if (rank < cards[existing].rank) cards[existing] = entry;
+        continue;
+      }
+      cards.push(entry);
       if (cards.length >= 5) break;
     }
     return cards;
@@ -967,7 +1289,7 @@ pub fn init_script(enabled_seed: bool, allow_loopback: bool) -> String {
       queue.push(['card', {{
         fingerprint: card.fingerprint,
         site: siteIn(card.text),
-        summary: card.text.slice(0, 240)
+        summary: card.text.slice(0, 600)
       }}]);
     }}
     for (var fp in present) {{
@@ -1013,20 +1335,26 @@ pub fn update_script(enabled: bool, allow_loopback: bool) -> String {
 /// on the full card text, then clicks Allow once and confirms
 /// back. A card that changed or vanished is a miss, never a
 /// guess. The destructive re-check lives here, outside
-/// `PAGE_CORE`: Rust only ever saw the 240-char summary, so
+/// `PAGE_CORE`: Rust only ever saw the 600-char summary, so
 /// destructive wording past that cap (or added after the report)
 /// must still gate at click time. Keep the word list in sync
 /// with `is_destructive_text`.
-pub fn click_script(fingerprint: &str, summary: &str, allow_loopback: bool) -> String {
+pub fn click_script(
+    fingerprint: &str,
+    summary: &str,
+    allow_loopback: bool,
+    read_only_guard: bool,
+) -> String {
     let loopback_check = if allow_loopback {
         " || host === '127.0.0.1' || host === 'localhost'"
     } else {
         ""
     };
     let fp_json = serde_json::to_string(fingerprint).unwrap_or_else(|_| "\"\"".into());
-    // Compare on a prefix: the summary is truncated at 240 chars.
+    // Compare on a prefix: the summary is truncated at 600 chars.
     let probe: String = summary.chars().take(120).collect();
     let probe_json = serde_json::to_string(&probe).unwrap_or_else(|_| "\"\"".into());
+    let read_only = if read_only_guard { "true" } else { "false" };
     format!(
         r#"(function () {{
   var host = location.hostname.toLowerCase();
@@ -1039,8 +1367,10 @@ pub fn click_script(fingerprint: &str, summary: &str, allow_loopback: bool) -> S
         encodeURIComponent(JSON.stringify(payload)));
     }} catch (e) {{}}
   }}
-  var DESTRUCTIVE = /(^|[^a-z0-9])(delete|erase|remove permanently|destroy|format|uninstall|revoke|wipe|drop table|terminate|password|credential|secret key|api key|hapus permanen|menghapus|hapus semua|cabut akses|kata sandi|kredensial|kunci rahasia)([^a-z0-9]|$)/;
+  var DESTRUCTIVE = /(^|[^a-z0-9])(delete|deleting|remove all|erase|remove permanently|destroy|format|uninstall|revoke|wipe|drop table|terminate|disconnect|unlink|password|credential|secret key|api key|hapus|hapus permanen|menghapus|hapus semua|cabut akses|putuskan koneksi|hapus akun|kata sandi|kredensial|kunci rahasia)([^a-z0-9]|$)/;
   function isDestructive(text) {{ return DESTRUCTIVE.test(text.toLowerCase()); }}
+  var WRITE = /(^|[^a-z0-9])(send|post|publish|upload|share|create|update|edit|delete|remove|reply|comment|invite|add|move|rename|archive|mark|star|follow|join|connect|grant|authorize|save|write|compose|kirim|mengirim|posting|memposting|unggah|mengunggah|bagikan|membagikan|buat|membuat|ubah|mengubah|hapus|menghapus|balas|membalas|komentar|undang|mengundang|tambah|menambah|pindah|memindahkan|simpan|menyimpan|tulis|menulis|hubungkan|menghubungkan|ikuti|mengikuti|gabung|bergabung|tandai|menandai|arsipkan|mengarsipkan|sending|uploading|sharing|creating|updating|editing|replying|commenting|inviting|adding|moving|renaming|archiving|marking|following|joining|connecting|granting|authorizing|saving|writing|composing|book|booking|schedule|scheduling|forward|forwarding|merge|merging|enable|enabling|change|changing|cancel|canceling|cancelling|transfer|transferring|run|running|execute|executing|charge|charging|authorize access|grant access|jadwalkan|menjadwalkan|teruskan|meneruskan|gabungkan|mengaktifkan|aktifkan|batalkan|membatalkan|jalankan|menjalankan|eksekusi|mengakses akun)([^a-z0-9]|$)/;
+  var readOnlyGuard = {read_only};
   var target = {fp_json};
   var probe = {probe_json};
   if (window.__museDeckAutoApproveClicked[target]) return;
@@ -1052,6 +1382,7 @@ pub fn click_script(fingerprint: &str, summary: &str, allow_loopback: bool) -> S
     if (probe && card.text.indexOf(probe) < 0) break;
     if (isCheckout(card.text)) break;
     if (isDestructive(card.text)) break;
+    if (readOnlyGuard && WRITE.test(card.text.toLowerCase())) break;
     window.__museDeckAutoApproveClicked[target] = true;
     card.allowBtn.click();
     send('clicked', {{ fingerprint: target }});
@@ -1163,6 +1494,76 @@ mod tests {
             ),
             Decision::Click(MatchedBy::Smart)
         );
+        // Read-only connector actions are low-risk too.
+        for text in [
+            "List issues on GitHub? Allow Deny",
+            "Read email in Gmail? Allow Deny",
+            "Check your calendar? Allow Deny",
+        ] {
+            assert_eq!(
+                decide(&config, true, &card(text), "/chat/x"),
+                Decision::Click(MatchedBy::Smart),
+                "{text}"
+            );
+        }
+        // Connector writes / unknown connector use still gate.
+        for text in [
+            "Allow Muse to use the Gmail connector? Allow Deny",
+            "Send email via Gmail? Send Don't send",
+            "Create a calendar event? Allow Deny",
+        ] {
+            assert_eq!(
+                decide(&config, true, &card(text), "/chat/x"),
+                Decision::Pending { checkout: false },
+                "{text}"
+            );
+        }
+        // Legacy broad connector trust covers the read tier;
+        // read-only trust never covers connector writes.
+        let mut legacy = config.clone();
+        legacy.smart = false;
+        legacy.trusted_categories = vec!["connector".to_string()];
+        assert_eq!(
+            decide(
+                &legacy,
+                true,
+                &card("List issues on GitHub? Allow Deny"),
+                "/chat/x"
+            ),
+            Decision::Click(MatchedBy::Category)
+        );
+        legacy.trusted_categories = vec!["connector-read".to_string()];
+        assert_eq!(
+            decide(
+                &legacy,
+                true,
+                &card("Allow Muse to use the Gmail connector? Allow Deny"),
+                "/chat/x"
+            ),
+            Decision::Pending { checkout: false }
+        );
+        // Adversarial: write verbs hidden in read/open wording
+        // must never smart-click.
+        for text in [
+            "Check Gmail, then sending email to the team? Allow Deny",
+            "Check Drive, uploading the file? Allow Deny",
+            "View GitHub issue and merge it? Allow Deny",
+            "Read email and forward it? Allow Deny",
+            "Get access to your Gmail account? Allow Deny",
+            "Open Gmail and create a filter? Allow Deny",
+            "Allow Muse to authorize example.com? Allow Deny",
+            "Open example.com and remove all photos? Allow Deny",
+            "Download the report and run the installer? Allow Deny",
+            "Cek kalender dan jadwalkan rapat? Izinkan Tolak",
+        ] {
+            assert!(
+                matches!(
+                    decide(&config, true, &card(text), "/chat/x"),
+                    Decision::Pending { .. }
+                ),
+                "{text}"
+            );
+        }
         // External send/post/upload still gate without trust.
         for text in [
             "Allow Muse to send a message to the group? Allow Deny",
@@ -1295,7 +1696,36 @@ mod tests {
             ("Allow Muse to unduh the file?", Some("download")),
             ("Allow Muse to upload the photo?", Some("upload")),
             ("Izinkan Muse unggah foto?", Some("upload")),
-            ("Allow Muse to use the Gmail connector?", Some("send-email")),
+            ("Allow Muse to use the Gmail connector?", Some("connector")),
+            (
+                "List issues on GitHub? Allow Deny",
+                Some("connector-read"),
+            ),
+            (
+                "Read email in Gmail? Allow Deny",
+                Some("connector-read"),
+            ),
+            (
+                "Check your calendar? Allow Deny",
+                Some("connector-read"),
+            ),
+            (
+                "Cek kalender kamu? Izinkan Tolak",
+                Some("connector-read"),
+            ),
+            // Write verbs anywhere kill the read tier.
+            (
+                "Read and reply to email in Gmail? Send Don't send",
+                Some("send-email"),
+            ),
+            (
+                "Mark email as read in Gmail? Allow Deny",
+                None,
+            ),
+            (
+                "Send email via Gmail? Send Don't send",
+                Some("send-email"),
+            ),
             ("Allow Muse to use this connector?", Some("connector")),
             ("Izinkan Muse memakai konektor ini?", Some("connector")),
             ("Allow Muse to access your device?", Some("device")),
@@ -1490,11 +1920,12 @@ mod tests {
         let update = update_script(true, false);
         assert!(update.contains("__museDeckAutoApprove', '1'"));
         assert!(!update.contains("127.0.0.1"));
-        let click = click_script("abc123", "Allow Muse to open example.com?", false);
+        let click = click_script("abc123", "Allow Muse to open example.com?", false, true);
         assert!(click.contains("isCheckout(card.text)"));
-        // Destructive wording past the 240-char summary cap must
+        // Destructive wording past the 600-char summary cap must
         // still gate at click time, on the full card text.
         assert!(click.contains("isDestructive(card.text)"));
+        assert!(click.contains("readOnlyGuard && WRITE.test"));
         assert!(click.contains("delete"));
         assert!(click.contains("hapus permanen"));
         assert!(click.contains("__museDeckAutoApproveClicked[target] = true"));

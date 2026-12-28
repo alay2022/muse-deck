@@ -18448,7 +18448,7 @@ class MainActivity : AppCompatActivity() {
                 "Pegal mantengin kartu persetujuan? Buka " +
                     "dialog auto-approve akun, nyalakan " +
                     "Auto-approve lalu Mode smart: kartu " +
-                    "risiko rendah (buka situs, unduh) " +
+                    "risiko rendah (buka situs, unduh, konektor baca-saja) " +
                     "approve sendiri. Kartu destruktif dan " +
                     "uang selalu menunggumu; kirim/posting/" +
                     "unggah tetap butuh kepercayaan. Mati " +
@@ -18457,7 +18457,7 @@ class MainActivity : AppCompatActivity() {
                 "Tired of babysitting approval cards? Open " +
                     "an account's auto-approve dialog, turn " +
                     "on Auto-approve then Smart mode: " +
-                    "low-risk cards (open site, download) " +
+                    "low-risk cards (open site, download, read-only connector) " +
                     "approve themselves. Destructive and " +
                     "money cards always wait; send/post/" +
                     "upload still need trust. Off by " +
@@ -20299,7 +20299,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun evalAutoApproveClick(card: PendingApprovalCard) {
         webViews[card.accountId]?.evaluateJavascript(
-            autoApproveClickScript(card.fingerprint, card.summary),
+            autoApproveClickScript(
+                card.fingerprint, card.summary,
+                card.category in setOf(
+                    "open-site", "download", "connector-read"
+                )
+            ),
             null
         )
     }
@@ -20489,6 +20494,7 @@ class MainActivity : AppCompatActivity() {
             "download" -> s("Unduh", "Download")
             "upload" -> s("Unggah", "Upload")
             "connector" -> s("Konektor", "Connector")
+            "connector-read" -> s("Konektor (baca saja)", "Connector (read only)")
             "device" -> s("Perangkat", "Device")
             else -> category ?: ""
         }
@@ -20744,12 +20750,17 @@ class MainActivity : AppCompatActivity() {
         // Smart mode DWYOR: low-risk auto, destructive/money gate.
         container.addView(label(s(
             "Mode smart (DWYOR): kartu risiko rendah (buka " +
-                "situs, unduh) auto-approve. Kartu destruktif " +
-                "dan uang selalu menunggumu; kirim/posting/" +
-                "unggah tetap butuh kepercayaan.",
+                "situs, unduh, konektor baca-saja) auto-approve. " +
+                "Kartu destruktif dan uang selalu menunggumu; " +
+                "kirim/posting/unggah/tulisan konektor butuh " +
+                "kepercayaan. Jangan jalankan watcher " +
+                "auto-approve lain di akun sama bersamaan.",
             "Smart mode (DWYOR): low-risk cards (open site, " +
-                "download) auto-approve. Destructive and money " +
-                "cards always wait; send/post/upload need trust."
+                "download, read-only connector) auto-approve. " +
+                "Destructive and money cards always wait; " +
+                "send/post/upload/connector writes need trust. " +
+                "Do not run another auto-approve watcher on " +
+                "the same account at the same time."
         ), 14f, color = inkSecondary))
         container.addView(SwitchCompat(this).apply {
             setText(s("Mode smart (DWYOR)", "Smart mode (DWYOR)"))

@@ -37,16 +37,20 @@ package com.musedeck.app
 const val AUTO_APPROVE_TRUST_CAP = 100
 const val AUTO_APPROVE_LOG_CAP = 200
 const val AUTO_APPROVE_PENDING_CAP = 20
-const val AUTO_APPROVE_SUMMARY_CAP = 240
+const val AUTO_APPROVE_SUMMARY_CAP = 600
 
 /** Kategori aksi tetap; urutan aturan = prioritas. */
 val AUTO_APPROVE_CATEGORIES = listOf(
     "open-site", "send-email", "send-message", "post",
-    "download", "upload", "connector", "device"
+    "download", "upload", "connector", "connector-read", "device"
 )
 
 private val CATEGORY_RULES: List<Pair<String, List<String>>> = listOf(
-    "send-email" to listOf("email", "e-mail", "surel", "gmail", "outlook"),
+    "send-email" to listOf(
+        "send email", "send an email", "sending email", "send e-mail",
+        "reply to email", "kirim email", "mengirim email", "balas email",
+        "kirim surel", "mengirim surel", "balas surel"
+    ),
     "send-message" to listOf(
         "send a message", "send message", "kirim pesan",
         "mengirim pesan", "whatsapp", "telegram", "sms",
@@ -83,7 +87,7 @@ val AUTO_APPROVE_CHECKOUT_KEYWORDS = listOf(
     "paying", "payment", "paid", "order", "ordering", "price",
     "pricing", "cart", "billing", "invoice", "refund", "subscribe",
     "subscription", "credit card", "debit card", "bank transfer",
-    "total due", "amount due",
+    "charge", "charged", "top up", "total due", "amount due",
     "beli", "membeli", "pembelian", "bayar", "membayar",
     "pembayaran", "harga", "keranjang", "tagihan", "langganan",
     "pesan sekarang", "kasir", "transaksi", "transfer uang",
@@ -234,13 +238,86 @@ data class ApprovalCard(
     fun isCheckout(): Boolean = isCheckoutText(summary)
 }
 
+/**
+ * Aksi konektor baca-saja (cek kalender, baca email, daftar
+ * issue) adalah tier konektor risiko rendah: mode smart boleh
+ * auto-approve, tulisan konektor tetap butuh kepercayaan. Kartu
+ * hanya dihitung baca bila menyebut layanan/konektor + kata
+ * baca, dan tidak ada kata tulis di mana pun. Cermin Rust.
+ */
+private val READ_VERBS = listOf(
+    "read", "search", "list", "view", "check", "fetch",
+    "show", "see", "look up", "find", "baca", "membaca", "cari",
+    "mencari", "lihat", "melihat", "cek", "periksa", "memeriksa",
+    "tampilkan", "menampilkan"
+)
+private val WRITE_VERBS = listOf(
+    "send", "post", "publish", "upload",
+    "share", "create", "update", "edit",
+    "delete", "remove", "reply", "comment",
+    "invite", "add", "move", "rename",
+    "archive", "mark", "star", "follow",
+    "join", "connect", "grant", "authorize",
+    "save", "write", "compose", "download",
+    "kirim", "mengirim", "posting", "memposting",
+    "unggah", "mengunggah", "bagikan", "membagikan",
+    "buat", "membuat", "ubah", "mengubah",
+    "hapus", "menghapus", "balas", "membalas",
+    "komentar", "undang", "mengundang", "tambah",
+    "menambah", "pindah", "memindahkan", "simpan",
+    "menyimpan", "tulis", "menulis", "hubungkan",
+    "menghubungkan", "ikuti", "mengikuti", "gabung",
+    "bergabung", "tandai", "menandai", "arsipkan",
+    "mengarsipkan", "unduh", "mengunduh", "sending",
+    "uploading", "sharing", "creating", "updating",
+    "editing", "replying", "commenting", "inviting",
+    "adding", "moving", "renaming", "archiving",
+    "marking", "following", "joining", "connecting",
+    "granting", "authorizing", "saving", "writing",
+    "composing", "downloading", "book", "booking",
+    "schedule", "scheduling", "forward", "forwarding",
+    "merge", "merging", "enable", "enabling",
+    "change", "changing", "cancel", "canceling",
+    "cancelling", "transfer", "transferring", "run",
+    "running", "execute", "executing", "charge",
+    "charging", "authorize access", "grant access", "jadwalkan",
+    "menjadwalkan", "teruskan", "meneruskan", "gabungkan",
+    "mengaktifkan", "aktifkan", "batalkan", "membatalkan",
+    "jalankan", "menjalankan", "eksekusi", "mengakses akun",
+)
+private val SERVICE_NOUNS = listOf(
+    "connector", "konektor", "integration", "integrasi", "mcp",
+    "plugin", "gmail", "outlook", "email", "e-mail", "surel",
+    "calendar", "kalender", "drive", "docs", "sheets", "github",
+    "gitlab", "notion", "slack", "discord", "whatsapp",
+    "telegram", "threads", "instagram", "facebook", "spotify",
+    "youtube", "maps", "contacts", "kontak"
+)
+
+private fun isConnectorRead(lower: String): Boolean =
+    READ_VERBS.any { containsWord(lower, it) } &&
+        SERVICE_NOUNS.any { containsWord(lower, it) } &&
+        WRITE_VERBS.none { containsWord(lower, it) }
+
 /** Turunkan kategori tetap dari teks kartu; null = tak dikenal. */
 fun autoApproveCategoryFor(text: String, namesSite: Boolean): String? {
     val lower = text.lowercase()
+    if (isConnectorRead(lower)) return "connector-read"
     for ((category, keywords) in CATEGORY_RULES) {
         if (keywords.any { containsWord(lower, it) }) return category
     }
-    if (namesSite) return "open-site"
+    if (SERVICE_NOUNS.any { containsWord(lower, it) }) {
+        if (listOf("open", "buka", "membuka")
+                .any { containsWord(lower, it) } &&
+            WRITE_VERBS.none { containsWord(lower, it) }
+        ) {
+            return "connector-read"
+        }
+        return "connector"
+    }
+    if (namesSite && WRITE_VERBS.none { containsWord(lower, it) }) {
+        return "open-site"
+    }
     return null
 }
 
@@ -306,10 +383,11 @@ private fun containsWord(lower: String, needle: String): Boolean {
 }
 
 private val DESTRUCTIVE_WORDS = listOf(
-    "delete", "erase", "remove permanently", "destroy", "format",
+    "delete", "deleting", "remove all", "erase", "remove permanently", "destroy", "format",
     "uninstall", "revoke", "wipe", "drop table", "terminate",
-    "password", "credential", "secret key", "api key",
-    "hapus permanen", "menghapus", "hapus semua", "cabut akses",
+    "disconnect", "unlink", "password", "credential",
+    "secret key", "api key", "hapus", "hapus permanen", "menghapus",
+    "hapus semua", "cabut akses", "putuskan koneksi", "hapus akun",
     "kata sandi", "kredensial", "kunci rahasia"
 )
 
@@ -349,13 +427,26 @@ fun autoApproveDecide(
         return AutoApproveDecision.Click(AutoApproveMatchedBy.SITE)
     }
     val category = card.category()
-    if (category != null && category in config.trustedCategories) {
+    // Percaya "connector" (entri lama yang lebih luas) juga
+    // mencakup tier baca; "connector-read" tidak pernah
+    // mencakup tulisan konektor.
+    if (category != null && config.trustedCategories.any {
+            it == category ||
+                (category == "connector-read" && it == "connector")
+        }
+    ) {
         return AutoApproveDecision.Click(AutoApproveMatchedBy.CATEGORY)
     }
     if (chatPath.isNotEmpty() && chatPath in config.trustedChats) {
         return AutoApproveDecision.Click(AutoApproveMatchedBy.CHAT)
     }
-    if (config.smart && category in listOf("open-site", "download")) {
+    val summaryLower = card.summary.lowercase()
+    val smartWriteVeto = WRITE_VERBS
+        .filter { it !in setOf("download", "downloading", "unduh", "mengunduh") }
+        .any { containsWord(summaryLower, it) }
+    if (config.smart && !smartWriteVeto &&
+        category in listOf("open-site", "download", "connector-read")
+    ) {
         return AutoApproveDecision.Click(AutoApproveMatchedBy.SMART)
     }
     return AutoApproveDecision.Pending(checkout = false)
@@ -394,7 +485,7 @@ data class AutoApproveLogEntry(
                 .joinToString("")
                 .take(AUTO_APPROVE_SUMMARY_CAP),
             matchedBy = matchedBy.takeIf {
-                it in setOf("site", "category", "chat")
+                it in setOf("site", "category", "chat", "smart")
             } ?: ""
         )
     }
@@ -422,10 +513,15 @@ fun sanitizeAutoApproveLog(
 // terintersep di desktop).
 
 private val PAGE_CORE = """
-  var ALLOW = /^(allow|approve|accept|always allow|allow once|izinkan|setujui|terima|selalu izinkan)\b/;
-  var DENY = /^(deny|reject|decline|tolak|batalkan)\b/;
+  var ALLOW_ONCE = /^(allow once|approve once|izinkan sekali|setujui sekali)\b/;
+  var ALLOW = /^(allow|approve|accept|izinkan|setujui|terima)\b/;
+  var ALLOW_ALWAYS = /^(always allow|always approve|selalu izinkan|selalu setujui)\b/;
+  var ACTION_ALLOW = /^(send|post|publish|share|reply|comment|create|update|edit|add|invite|join|follow|connect|grant|authorize|kirim|posting|publikasikan|bagikan|balas|komentar|buat|ubah|tambah|undang|gabung|ikuti|hubungkan)\b/;
+  var DENY = /^(deny|reject|decline|cancel|not now|skip|dismiss|no|don't|do not|tolak|batalkan|batal|lewati|nanti saja|tidak|jangan)\b/;
   var CONTEXT = /(allow|approve|permission|izinkan|setujui|persetujuan)/;
-  var CHECKOUT = /(^|[^a-z0-9])(checkout|buy|buying|purchase|purchasing|pay|paying|payment|paid|order|ordering|price|pricing|cart|billing|invoice|refund|subscribe|subscription|credit card|debit card|bank transfer|total due|amount due|beli|membeli|pembelian|bayar|membayar|pembayaran|harga|keranjang|tagihan|langganan|pesan sekarang|kasir|transaksi|transfer uang|transfer dana|kartu kredit|kartu debit)([^a-z0-9]|\u0024)/;
+  var STRONG_CONTEXT = /(needs? (your )?approval|approval required|waiting for (your )?approval|permission|membutuhkan persetujuan|perlu persetujuan|menunggu persetujuan|meminta izin|izin untuk)/;
+  var MARKER = '[data-testid="hatch-inline-approval-card"]';
+  var CHECKOUT = /(^|[^a-z0-9])(checkout|buy|buying|purchase|purchasing|pay|paying|payment|paid|order|ordering|price|pricing|cart|billing|invoice|refund|subscribe|subscription|credit card|debit card|bank transfer|charge|charged|top up|total due|amount due|beli|membeli|pembelian|bayar|membayar|pembayaran|harga|keranjang|tagihan|langganan|pesan sekarang|kasir|transaksi|transfer uang|transfer dana|kartu kredit|kartu debit)([^a-z0-9]|\u0024)/;
   var CURRENCY = /(^|[^a-z0-9])(rp|idr|usd|eur|sgd|\\u0024|€|£)\s?[0-9]|[0-9]\s?(ribu|juta|dollars?|dolar)([^a-z0-9]|\u0024)/;
 
   function visible(el) {
@@ -494,55 +590,115 @@ private val PAGE_CORE = """
     return '';
   }
 
-  // Find approval cards: a visible Allow button whose smallest
-  // ancestor container also holds a visible Deny button, with
-  // bounded card text and approval wording. One entry per card.
+  // Least privilege first: Allow once beats plain Allow, which
+  // beats an action label (Send, Post, ...), which beats
+  // Always allow (a standing grant, only when nothing narrower
+  // is offered). -1 = not an approval button at all.
+  function allowRank(text) {
+    if (!text || text.length > 40) return -1;
+    if (ALLOW_ONCE.test(text)) return 0;
+    if (ALLOW.test(text)) return 1;
+    if (ACTION_ALLOW.test(text)) return 2;
+    if (ALLOW_ALWAYS.test(text)) return 3;
+    return -1;
+  }
+
+  // Find approval cards. Connector/action cards often label the
+  // buttons with the action itself (Send / Don't send) and sit
+  // inline in the chat transcript, so: a card Muse marks with
+  // the approval testid is trusted as a card wherever it sits;
+  // an unmarked action-labelled pair, or any pair inside the
+  // transcript, needs explicit approval wording in the card
+  // text. A container holding more than one Deny is a combined
+  // card whose items cannot be told apart here: left alone.
   function findCards() {
     var buttons = document.querySelectorAll('button, [role="button"]');
     var cards = [];
-    var seenContainers = [];
     for (var i = 0; i < buttons.length && i < 600; i++) {
       var allowBtn = buttons[i];
       if (!visible(allowBtn)) continue;
-      var text = label(allowBtn);
-      if (!text || text.length > 40 || !ALLOW.test(text)) continue;
-      if (allowBtn.closest && allowBtn.closest('[role="log"]')) continue;
+      var rank = allowRank(label(allowBtn));
+      if (rank < 0) continue;
+      var markedRoot = allowBtn.closest ? allowBtn.closest(MARKER) : null;
+      if (markedRoot) {
+        var rootButtons = markedRoot.querySelectorAll('button, [role="button"]');
+        if (rootButtons.length > 16) continue;
+        var rootDenies = 0;
+        for (var d = 0; d < rootButtons.length; d++) {
+          if (rootButtons[d] === allowBtn || !visible(rootButtons[d])) continue;
+          var denyLabel = label(rootButtons[d]);
+          if (denyLabel && denyLabel.length <= 40 && DENY.test(denyLabel)) rootDenies++;
+        }
+        if (rootDenies !== 1) continue;
+        var rootText = normalize(markedRoot.innerText || markedRoot.textContent || '');
+        if (rootText.length < 10 || rootText.length > 4000) continue;
+        var seenRoot = -1;
+        for (var q = 0; q < cards.length; q++) {
+          if (cards[q].container === markedRoot) { seenRoot = q; break; }
+        }
+        var rootEntry = {
+          container: markedRoot,
+          allowBtn: allowBtn,
+          rank: rank,
+          text: rootText,
+          fingerprint: fingerprint(rootText)
+        };
+        if (seenRoot >= 0) {
+          if (rank < cards[seenRoot].rank) cards[seenRoot] = rootEntry;
+          continue;
+        }
+        cards.push(rootEntry);
+        if (cards.length >= 5) break;
+        continue;
+      }
       var node = allowBtn.parentElement;
       var container = null;
-      var denyBtn = null;
+      var denyCount = 0;
       for (var depth = 0; node && depth < 10; depth++) {
         if (node === document.body || node === document.documentElement) break;
         var inner = node.querySelectorAll('button, [role="button"]');
-        if (inner.length > 8) break;
-        var found = null;
+        var markedNode = node.matches && node.matches(MARKER);
+        if (inner.length > 8 && !markedNode) break;
+        if (inner.length > 16) break;
+        var found = 0;
         for (var j = 0; j < inner.length; j++) {
           if (inner[j] === allowBtn || !visible(inner[j])) continue;
           var denyText = label(inner[j]);
-          if (denyText && denyText.length <= 40 && DENY.test(denyText)) {
-            found = inner[j];
-            break;
-          }
+          if (denyText && denyText.length <= 40 && DENY.test(denyText)) found++;
         }
-        if (found) {
+        if (found > 0) {
           container = node;
-          denyBtn = found;
+          denyCount = found;
           break;
         }
         node = node.parentElement;
       }
-      if (!container || !denyBtn) continue;
-      if (seenContainers.indexOf(container) >= 0) continue;
-      if (container.closest && container.closest('[role="log"]')) continue;
+      if (!container || denyCount !== 1) continue;
       var cardText = normalize(container.innerText || container.textContent || '');
-      if (cardText.length < 10 || cardText.length > 4000) continue;
-      if (!CONTEXT.test(cardText.toLowerCase())) continue;
-      seenContainers.push(container);
-      cards.push({
+      if (cardText.length < 10 || cardText.length > 1200) continue;
+      var lower = cardText.toLowerCase();
+      var marked = !!(allowBtn.closest && allowBtn.closest(MARKER));
+      var strong = STRONG_CONTEXT.test(lower);
+      if (!marked && !strong && !CONTEXT.test(lower)) continue;
+      if (!marked && rank === 2 && !strong) continue;
+      var inLog = !!(allowBtn.closest && allowBtn.closest('[role="log"]'));
+      if (inLog && !marked && !strong) continue;
+      var existing = -1;
+      for (var k = 0; k < cards.length; k++) {
+        if (cards[k].container === container) { existing = k; break; }
+      }
+      var entry = {
         container: container,
         allowBtn: allowBtn,
+        rank: rank,
         text: cardText,
         fingerprint: fingerprint(cardText)
-      });
+      };
+      if (existing >= 0) {
+        if (rank < cards[existing].rank) cards[existing] = entry;
+        continue;
+      }
+      cards.push(entry);
       if (cards.length >= 5) break;
     }
     return cards;
@@ -610,7 +766,7 @@ $BRIDGE_SEND
       queue.push(['card', {
         fingerprint: card.fingerprint,
         site: siteIn(card.text),
-        summary: card.text.slice(0, 240)
+        summary: card.text.slice(0, 600)
       }]);
     }
     for (var fp in present) {
@@ -645,7 +801,11 @@ fun autoApproveUpdateScript(enabled: Boolean): String {
  * kartu, dan guard checkout pada teks kartu utuh, lalu mengklik
  * Allow sekali dan mengonfirmasi balik.
  */
-fun autoApproveClickScript(fingerprint: String, summary: String): String {
+fun autoApproveClickScript(
+    fingerprint: String,
+    summary: String,
+    readOnlyGuard: Boolean = false
+): String {
     val fpJson = jsonQuote(fingerprint)
     val probeJson = jsonQuote(summary.take(120))
     return """
@@ -656,6 +816,10 @@ fun autoApproveClickScript(fingerprint: String, summary: String): String {
     window.__museDeckAutoApproveClicked || {};
 $PAGE_CORE
 $BRIDGE_SEND
+  var DESTRUCTIVE = /(^|[^a-z0-9])(delete|deleting|remove all|erase|remove permanently|destroy|format|uninstall|revoke|wipe|drop table|terminate|disconnect|unlink|password|credential|secret key|api key|hapus|hapus permanen|menghapus|hapus semua|cabut akses|putuskan koneksi|hapus akun|kata sandi|kredensial|kunci rahasia)([^a-z0-9]|\u0024)/;
+  function isDestructive(text) { return DESTRUCTIVE.test(text.toLowerCase()); }
+  var WRITE = /(^|[^a-z0-9])(send|post|publish|upload|share|create|update|edit|delete|remove|reply|comment|invite|add|move|rename|archive|mark|star|follow|join|connect|grant|authorize|save|write|compose|kirim|mengirim|posting|memposting|unggah|mengunggah|bagikan|membagikan|buat|membuat|ubah|mengubah|hapus|menghapus|balas|membalas|komentar|undang|mengundang|tambah|menambah|pindah|memindahkan|simpan|menyimpan|tulis|menulis|hubungkan|menghubungkan|ikuti|mengikuti|gabung|bergabung|tandai|menandai|arsipkan|mengarsipkan|sending|uploading|sharing|creating|updating|editing|replying|commenting|inviting|adding|moving|renaming|archiving|marking|following|joining|connecting|granting|authorizing|saving|writing|composing|book|booking|schedule|scheduling|forward|forwarding|merge|merging|enable|enabling|change|changing|cancel|canceling|cancelling|transfer|transferring|run|running|execute|executing|charge|charging|authorize access|grant access|jadwalkan|menjadwalkan|teruskan|meneruskan|gabungkan|mengaktifkan|aktifkan|batalkan|membatalkan|jalankan|menjalankan|eksekusi|mengakses akun)([^a-z0-9]|\u0024)/;
+  var readOnlyGuard = $readOnlyGuard;
   var target = $fpJson;
   var probe = $probeJson;
   if (window.__museDeckAutoApproveClicked[target]) return;
@@ -666,6 +830,8 @@ $BRIDGE_SEND
     if (card.fingerprint !== target) continue;
     if (probe && card.text.indexOf(probe) < 0) break;
     if (isCheckout(card.text)) break;
+    if (isDestructive(card.text)) break;
+    if (readOnlyGuard && WRITE.test(card.text.toLowerCase())) break;
     window.__museDeckAutoApproveClicked[target] = true;
     card.allowBtn.click();
     send('clicked', { fingerprint: target });

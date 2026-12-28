@@ -3,6 +3,16 @@
 All notable changes to Muse Deck. Release downloads and checksums are on
 [GitHub Releases](https://github.com/moccalatte/muse-deck/releases).
 
+## Unreleased
+
+- **Auto-approve handles connector cards** — marked approval
+  cards inline in the transcript and action-labelled buttons
+  (Send / Don't send) are detected; Allow once is preferred over
+  Always allow; combined multi-item cards are left for you.
+  Smart mode now also auto-approves read-only connector actions
+  (check a calendar, read email, list issues); connector writes
+  still need trust, destructive/money cards always wait.
+
 ## v0.5.0
 
 Everything since v0.4.0 (including the v0.4.1 Room & broadcast

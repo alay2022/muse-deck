@@ -756,6 +756,10 @@ fn eval_auto_approve_click(app: &AppHandle, card: &autoapprove::PendingCard) {
             &card.fingerprint,
             &card.summary,
             test_home_active(),
+            matches!(
+                card.category.as_deref(),
+                Some("open-site") | Some("download") | Some("connector-read")
+            ),
         ));
     }
 }

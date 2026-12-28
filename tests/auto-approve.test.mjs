@@ -64,7 +64,37 @@ for (const category of [
 ]) {
   assert.ok(rustCategories.includes(category), category);
 }
+assert.ok(rust.includes('"connector-read"'), "rust connector-read");
+assert.ok(kotlin.includes('"connector-read"'), "kotlin connector-read");
 ok("category rules identical Rust/Kotlin");
+
+// Connector read/write/service word lists identical Rust/Kotlin.
+for (const name of ["READ_VERBS", "WRITE_VERBS", "SERVICE_NOUNS"]) {
+  const rustList = quoted(
+    rust.split(`const ${name}`)[1].split("];")[0],
+  ).sort();
+  const kotlinList = quoted(
+    kotlin.split(`private val ${name}`)[1].split("\n)")[0],
+  ).sort();
+  assert.deepEqual(kotlinList, rustList, name);
+  assert.ok(rustList.length >= 10, name);
+}
+ok("connector read/write/service lists identical Rust/Kotlin");
+
+// Click-script WRITE guard regex: identical copies, derived
+// from WRITE_VERBS minus the download forms.
+const writeVerbs = quoted(
+  rust.split("const WRITE_VERBS")[1].split("];")[0],
+).filter(
+  (v) => !["download", "downloading", "unduh", "mengunduh"].includes(v),
+);
+const rustWrite = rust.split("var WRITE = /(^|[^a-z0-9])(")[1].split(")")[0];
+const kotlinWrite = kotlin
+  .split("var WRITE = /(^|[^a-z0-9])(")[1]
+  .split(")")[0];
+assert.equal(rustWrite, writeVerbs.join("|"));
+assert.equal(kotlinWrite, rustWrite);
+ok("click WRITE guard identical and derived from WRITE_VERBS");
 
 // Page finder core: byte-equivalent after whitespace and the
 // Kotlin $ escape normalization.
@@ -75,8 +105,15 @@ const kotlinCore = kotlin
   .split('private val PAGE_CORE = """')[1]
   .split('""".trimIndent()')[0];
 assert.equal(normalizeCore(kotlinCore), normalizeCore(rustCore));
-assert.ok(rustCore.includes('role="log"'), "transcript exclusion");
+assert.ok(rustCore.includes('role="log"'), "transcript rule");
 assert.ok(rustCore.includes("DENY"), "pair requirement");
+assert.ok(
+  rustCore.includes("hatch-inline-approval-card"),
+  "marked approval card",
+);
+assert.ok(rustCore.includes("ACTION_ALLOW"), "action-labelled buttons");
+assert.ok(rustCore.includes("ALLOW_ONCE"), "allow-once preference");
+assert.ok(rustCore.includes("denyCount !== 1"), "combined card guard");
 ok("page finder core identical desktop/Android");
 
 // Default off everywhere; backup import forces off.

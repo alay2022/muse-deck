@@ -1406,8 +1406,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     id: "Auto-approve smart (DWYOR)",
   },
   whatsNewSmartBody: {
-    en: "Tired of babysitting approval cards? Open an account's sheet, turn on Auto-approve, then Smart mode: low-risk cards (open a site, download) approve themselves. Destructive and money cards always wait for you; sending, posting, and uploading still need your trust list. Off by default, every click logged — DWYOR, the risk is yours.",
-    id: "Pegal mantengin kartu persetujuan? Buka sheet akun, nyalakan Auto-approve, lalu Mode smart: kartu risiko rendah (buka situs, unduh) approve sendiri. Kartu destruktif dan uang selalu menunggumu; kirim, posting, dan unggah tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
+    en: "Tired of babysitting approval cards? Open an account's sheet, turn on Auto-approve, then Smart mode: low-risk cards (open a site, download, read-only connector actions like checking a calendar or reading email) approve themselves. Destructive and money cards always wait for you; sending, posting, uploading, and connector writes still need your trust list. Off by default, every click logged — DWYOR, the risk is yours.",
+    id: "Pegal mantengin kartu persetujuan? Buka sheet akun, nyalakan Auto-approve, lalu Mode smart: kartu risiko rendah (buka situs, unduh, aksi konektor baca-saja seperti cek kalender atau baca email) approve sendiri. Kartu destruktif dan uang selalu menunggumu; kirim, posting, unggah, dan tulisan konektor tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
   },
   whatsNewNoVpnTitle: { en: "No VPN/proxy mode, up front", id: "Mode tanpa VPN/proxy, di depan" },
   whatsNewNoVpnBody: {
@@ -1518,8 +1518,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   },
   announcementSmartApproveTitle: { en: "Smart auto-approve (DWYOR)", id: "Auto-approve smart (DWYOR)" },
   announcementSmartApproveBody: {
-    en: "Turn on Auto-approve, then Smart mode: low-risk approval cards (open a site, download) approve themselves so tasks do not stall while you are away. Destructive and money cards always wait for you; sending, posting and uploading still need your trust list. Off by default, every click logged — DWYOR, the risk is yours.",
-    id: "Nyalakan Auto-approve, lalu Mode smart: kartu persetujuan risiko rendah (buka situs, unduh) approve sendiri biar tugas tidak macet saat kamu pergi. Kartu destruktif dan uang selalu menunggumu; kirim, posting, dan unggah tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
+    en: "Turn on Auto-approve, then Smart mode: low-risk approval cards (open a site, download, read-only connector) approve themselves so tasks do not stall while you are away. Destructive and money cards always wait for you; sending, posting, uploading and connector writes still need your trust list. Off by default, every click logged — DWYOR, the risk is yours.",
+    id: "Nyalakan Auto-approve, lalu Mode smart: kartu persetujuan risiko rendah (buka situs, unduh, konektor baca-saja) approve sendiri biar tugas tidak macet saat kamu pergi. Kartu destruktif dan uang selalu menunggumu; kirim, posting, unggah, dan tulisan konektor tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
   },
   announcementSectionAndroidTour: { en: "Android & the tour", id: "Android & panduan" },
   announcementAndroidRoomTitle: { en: "Android: Room tab", id: "Android: tab Room" },
@@ -1720,15 +1720,15 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     id: "Auto-approve nyala untuk {name} (hanya yang dipercaya).",
   },
   autoApproveSmartNote: {
-    en: "Smart mode (DWYOR): low-risk cards (open a site, download) auto-approve so you need not babysit. Destructive and money cards always wait for you; sending, posting, and uploading still need trust below.",
-    id: "Mode smart (DWYOR — risiko tanggung sendiri): kartu risiko rendah (buka situs, unduh) auto-approve biar tidak pegal mantengin. Kartu destruktif dan uang selalu menunggumu; kirim, posting, dan unggah tetap butuh kepercayaan di bawah.",
+    en: "Smart mode (DWYOR): low-risk cards (open a site, download, read-only connector) auto-approve so you need not babysit. Destructive and money cards always wait for you; sending, posting, uploading, and connector writes still need trust below. Do not run another auto-approve watcher on the same account at the same time.",
+    id: "Mode smart (DWYOR — risiko tanggung sendiri): kartu risiko rendah (buka situs, unduh, konektor baca-saja) auto-approve biar tidak pegal mantengin. Kartu destruktif dan uang selalu menunggumu; kirim, posting, unggah, dan tulisan konektor tetap butuh kepercayaan di bawah. Jangan jalankan watcher auto-approve lain di akun yang sama bersamaan.",
   },
   autoApproveSmartOn: { en: "Turn on smart mode…", id: "Nyalakan mode smart…" },
   autoApproveSmartOff: { en: "Turn off smart mode", id: "Matikan mode smart" },
   autoApproveSmartTitle: { en: "Smart mode for {name}? DWYOR", id: "Mode smart untuk {name}? DWYOR" },
   autoApproveSmartBody: {
-    en: "Smart mode auto-approves low-risk approval cards (opening a site, downloading) on this account without a trust entry, so tasks do not stall while you are away.\n\nDestructive cards (delete, revoke, credentials) and money cards (checkout, payment, price) always wait for you. Sending, posting, and uploading still need your trust list. Detection can misread a card — DWYOR: do your own research, the risk is yours. Every click is logged; turn smart or auto-approve off any time.",
-    id: "Mode smart meng-auto-approve kartu persetujuan risiko rendah (buka situs, unduh) di akun ini tanpa entri kepercayaan, biar tugas tidak macet saat kamu pergi.\n\nKartu destruktif (hapus, cabut akses, kredensial) dan kartu uang (checkout, pembayaran, harga) selalu menunggumu. Kirim, posting, dan unggah tetap butuh daftar percayamu. Deteksi bisa salah baca kartu — DWYOR: riset sendiri, risikonya tanggung sendiri. Setiap klik tercatat; matikan smart atau auto-approve kapan saja.",
+    en: "Smart mode auto-approves low-risk approval cards (opening a site, downloading, read-only connector actions) on this account without a trust entry, so tasks do not stall while you are away.\n\nDestructive cards (delete, revoke, credentials) and money cards (checkout, payment, price) always wait for you. Sending, posting, uploading, and connector writes still need your trust list. Do not run another auto-approve watcher on the same account at the same time — two watchers can double-approve. Detection can misread a card — DWYOR: do your own research, the risk is yours. Every click is logged; turn smart or auto-approve off any time.",
+    id: "Mode smart meng-auto-approve kartu persetujuan risiko rendah (buka situs, unduh, aksi konektor baca-saja) di akun ini tanpa entri kepercayaan, biar tugas tidak macet saat kamu pergi.\n\nKartu destruktif (hapus, cabut akses, kredensial) dan kartu uang (checkout, pembayaran, harga) selalu menunggumu. Kirim, posting, unggah, dan tulisan konektor tetap butuh daftar percayamu. Jangan jalankan watcher auto-approve lain di akun yang sama bersamaan — dua watcher bisa double-approve. Deteksi bisa salah baca kartu — DWYOR: riset sendiri, risikonya tanggung sendiri. Setiap klik tercatat; matikan smart atau auto-approve kapan saja.",
   },
   autoApproveSmartConfirm: { en: "DWYOR — turn smart on", id: "DWYOR — nyalakan smart" },
   autoApproveSmartEnabled: { en: "Smart mode on for {name} (DWYOR).", id: "Mode smart nyala untuk {name} (DWYOR)." },
@@ -1782,6 +1782,7 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   catDownload: { en: "Download", id: "Unduh" },
   catUpload: { en: "Upload", id: "Unggah" },
   catConnector: { en: "Connector", id: "Konektor" },
+  catConnectorRead: { en: "Connector (read only)", id: "Konektor (baca saja)" },
   catDevice: { en: "Device", id: "Perangkat" },
   whatsNewHubTitle: {
     en: "Ultra-compact account column",

@@ -531,6 +531,7 @@ function categoryLabel(category: string | null | undefined): string {
     case "download": return t("catDownload");
     case "upload": return t("catUpload");
     case "connector": return t("catConnector");
+    case "connector-read": return t("catConnectorRead");
     case "device": return t("catDevice");
     default: return category ?? "";
   }

@@ -149,8 +149,8 @@ val ANNOUNCEMENT_SECTIONS: List<AnnouncementSection> = listOf(
                 id = "smart-approve",
                 titleId = "Auto-approve smart (DWYOR)",
                 titleEn = "Smart auto-approve (DWYOR)",
-                bodyId = "Nyalakan Auto-approve, lalu Mode smart: kartu persetujuan risiko rendah (buka situs, unduh) approve sendiri biar tugas tidak macet saat kamu pergi. Kartu destruktif dan uang selalu menunggumu; kirim, posting, dan unggah tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
-                bodyEn = "Turn on Auto-approve, then Smart mode: low-risk approval cards (open a site, download) approve themselves so tasks do not stall while you are away. Destructive and money cards always wait for you; sending, posting and uploading still need your trust list. Off by default, every click logged — DWYOR, the risk is yours."
+                bodyId = "Nyalakan Auto-approve, lalu Mode smart: kartu persetujuan risiko rendah (buka situs, unduh, konektor baca-saja) approve sendiri biar tugas tidak macet saat kamu pergi. Kartu destruktif dan uang selalu menunggumu; kirim, posting, unggah, dan tulisan konektor tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
+                bodyEn = "Turn on Auto-approve, then Smart mode: low-risk approval cards (open a site, download, read-only connector) approve themselves so tasks do not stall while you are away. Destructive and money cards always wait for you; sending, posting, uploading and connector writes still need your trust list. Off by default, every click logged — DWYOR, the risk is yours."
             )
         )
     ),

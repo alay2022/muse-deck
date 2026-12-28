@@ -22,6 +22,11 @@ implementation and UI here are original.
   - the **action category** derived from the card text (fixed list
     below), or
   - the **current chat** (its muse.ai path).
+- **Smart mode (opt-in, DWYOR)** auto-approves only low-risk
+  tiers without a trust entry: open-site, download, and
+  `connector-read`. Connector writes, sending, posting, and
+  uploading still need trust; destructive and money cards always
+  wait.
 - **Unknown cards are never clicked.** They appear in the decision
   inbox (bell badge) with one-tap buttons — *Trust this site /
   this action / this chat*. Saving trust also clicks a waiting
@@ -55,12 +60,13 @@ priority order. No match = unknown = untrusted by category.
 
 | Category | Example wording |
 | --- | --- |
-| `send-email` | email, e-mail, surel, gmail, outlook |
+| `send-email` | send/reply email, kirim/balas email/surel |
 | `send-message` | send a message, kirim pesan, WhatsApp, Telegram, SMS |
 | `post` | post, publish, posting, memposting |
 | `download` | download, unduh, mengunduh, simpan file |
 | `upload` | upload, unggah, mengunggah, lampirkan |
 | `connector` | connector, konektor, integration, integrasi, MCP, plugin |
+| `connector-read` | read/search/list/check + a service (Gmail, calendar, GitHub, Drive, …) with no write verb anywhere |
 | `device` | device, perangkat, phone, ponsel |
 | `open-site` | open, visit, browse, buka, membuka, situs — or any card that names a site and matches nothing else |
 
@@ -73,10 +79,19 @@ chat instead — they are narrower.
 
 muse.ai exposes no approval API, so detection is heuristic: an
 initialization script in the account webview (never in sign-in
-popups) looks for a visible, enabled **Allow + Deny button pair
-inside one bounded card container** with approval wording, never
-inside a `role="log"` chat transcript. A lone word or button in
-chat history is not a card.
+popups) looks for a visible, enabled approval button pair inside
+one bounded card container. Connector/action cards sit inline in
+the chat transcript and may label the buttons with the action
+itself (**Send / Don't send**), so a card Muse marks as an
+approval card (`data-testid="hatch-inline-approval-card"`) is
+recognised wherever it sits; an unmarked action-labelled pair,
+or any pair inside the transcript, needs explicit approval
+wording in the card text. **Allow once** is preferred over plain
+Allow, and Always allow (a standing grant) is only used when
+nothing narrower is offered. A container holding more than one
+Deny is a combined card whose items cannot be told apart here,
+so it is left for you. A lone word or button in chat history is
+not a card.
 
 The page only *reports* cards. The trust decision is made
 natively (Rust on desktop, Kotlin on Android): the reported site
@@ -93,12 +108,15 @@ uses a per-account JS bridge that native code re-validates).
 
 ## Honest limits
 
-- The real muse.ai approval-card DOM has **not yet been verified**
-  against this detector. If the real card does not match the
-  pair/container/context rules, it simply is not auto-clicked and
-  does not appear as a pending card — the radar's
-  waiting-for-approval state still shows. If it matches with
-  different wording, categories may misclassify.
+- The marked-card testid and action-labelled buttons follow the
+  public behaviour of approval cards; if muse.ai changes that
+  markup, a card that no longer matches simply is not
+  auto-clicked and does not appear as a pending card — the
+  radar's waiting-for-approval state still shows. Wording-based
+  categories can still misclassify.
+- **One watcher per account.** Do not run another auto-approve
+  tool/watcher on the same account at the same time: two
+  watchers can double-approve the same card.
 - A trusted card can do more than its text suggests. The warning
   on first enable says so; the log is the audit trail.
 - Site trust is exact-host only (`www.example.com` ≠

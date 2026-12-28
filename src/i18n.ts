@@ -1396,7 +1396,7 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   },
   // What's new (v0.4.0) — shown once to existing users after updating
   whatsNewSkip: { en: "Skip", id: "Lewati" },
-  whatsNewTitle: { en: "What's new", id: "Yang baru di v0.4.1" },
+  whatsNewTitle: { en: "What's new", id: "Yang baru" },
   whatsNewBody: {
     en: "Room & broadcast is now its own full page: numbered Supabase setup with Save + Test connection, and the agent stream in one chat box. This short tour also covers weekly tokens and Projects — skip any time, it will not show again.",
     id: "Room & broadcast sekarang halaman penuh sendiri: setup Supabase bernomor dengan Simpan + Tes koneksi, dan stream agen dalam satu kotak chat. Panduan singkat ini juga membahas token mingguan dan Project — lewati kapan saja, tidak akan tampil lagi.",
@@ -1439,14 +1439,14 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "That is it — same app, fewer surprises. The full list is in the changelog on GitHub.",
     id: "Itu saja — aplikasi yang sama, lebih sedikit kejutan. Daftar lengkapnya ada di changelog di GitHub.",
   },
-  // Announcement board (v0.5.0) — shown on every launch, closing
+  // Announcement board (v0.5.1) — shown on every launch, closing
   // only hides it for the session (see announcement.ts). The
   // Android twin copy lives in AnnouncementBoard.kt; keep in sync.
-  announcementOpen: { en: "What's new in v0.5.0", id: "Yang baru di v0.5.0" },
-  announcementTitle: { en: "Welcome to Muse Deck v0.5.0", id: "Selamat datang di Muse Deck v0.5.0" },
+  announcementOpen: { en: "What's new in v0.5.1", id: "Yang baru di v0.5.1" },
+  announcementTitle: { en: "Welcome to Muse Deck v0.5.1", id: "Selamat datang di Muse Deck v0.5.1" },
   announcementIntro: {
-    en: "A big release since v0.4.0 — rooms grew up, Projects got organised, and approvals need less babysitting. Everything new is below.",
-    id: "Rilis besar sejak v0.4.0 — room makin matang, Project makin rapi, dan persetujuan tidak perlu dijaga terus. Semua yang baru ada di bawah ini.",
+    en: "A focused follow-up to v0.5.0: smart auto-approve now handles connector approval cards too, with a read-only smart tier. Everything from v0.5.0 is still below.",
+    id: "Lanjutan fokus dari v0.5.0: auto-approve smart sekarang menangani kartu persetujuan konektor juga, dengan tier smart baca-saja. Semua dari v0.5.0 tetap ada di bawah ini.",
   },
   announcementSectionRoom: { en: "Roomchat, much more capable", id: "Roomchat, jauh lebih lengkap" },
   announcementBothActiveTitle: { en: "Both-active standby", id: "Standby both-active" },
@@ -1518,8 +1518,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   },
   announcementSmartApproveTitle: { en: "Smart auto-approve (DWYOR)", id: "Auto-approve smart (DWYOR)" },
   announcementSmartApproveBody: {
-    en: "Turn on Auto-approve, then Smart mode: low-risk approval cards (open a site, download, read-only connector) approve themselves so tasks do not stall while you are away. Destructive and money cards always wait for you; sending, posting, uploading and connector writes still need your trust list. Off by default, every click logged — DWYOR, the risk is yours.",
-    id: "Nyalakan Auto-approve, lalu Mode smart: kartu persetujuan risiko rendah (buka situs, unduh, konektor baca-saja) approve sendiri biar tugas tidak macet saat kamu pergi. Kartu destruktif dan uang selalu menunggumu; kirim, posting, unggah, dan tulisan konektor tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
+    en: "Turn on Auto-approve, then Smart mode: low-risk approval cards (open a site, download, read-only connector actions like checking a calendar or reading email) approve themselves — connector cards inline in the chat are now recognised too so tasks do not stall while you are away. Destructive and money cards always wait for you; sending, posting, uploading and connector writes still need your trust list. Off by default, every click logged — DWYOR, the risk is yours.",
+    id: "Nyalakan Auto-approve, lalu Mode smart: kartu persetujuan risiko rendah (buka situs, unduh, aksi konektor baca-saja seperti cek kalender atau baca email) approve sendiri — kartu konektor inline di chat sekarang dikenali juga biar tugas tidak macet saat kamu pergi. Kartu destruktif dan uang selalu menunggumu; kirim, posting, unggah, dan tulisan konektor tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
   },
   announcementSectionAndroidTour: { en: "Android & the tour", id: "Android & panduan" },
   announcementAndroidRoomTitle: { en: "Android: Room tab", id: "Android: tab Room" },
@@ -1541,8 +1541,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   announcementJoinGroup: { en: "Join WhatsApp group ↗", id: "Gabung grup WhatsApp ↗" },
   announcementClose: { en: "Close", id: "Tutup" },
   announcementEveryLaunchNote: {
-    en: "This board shows every time you open Muse Deck v0.5.0. Closing it only hides it for now — reopen it any time with the megaphone button in the left rail.",
-    id: "Papan ini tampil tiap kamu membuka Muse Deck v0.5.0. Menutupnya hanya menyembunyikan untuk sekarang — buka lagi kapan saja lewat tombol megafon di rail kiri.",
+    en: "This board shows every time you open Muse Deck v0.5.1. Closing it only hides it for now — reopen it any time with the megaphone button in the left rail.",
+    id: "Papan ini tampil tiap kamu membuka Muse Deck v0.5.1. Menutupnya hanya menyembunyikan untuk sekarang — buka lagi kapan saja lewat tombol megafon di rail kiri.",
   },
   tourOfferToast: {
     en: "New here? Take the tour in App, backup & lock — or set your app language there.",
@@ -1751,8 +1751,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     id: "{name} — persetujuan tidak di-auto-klik",
   },
   pendingCardCheckout: {
-    en: "Checkout/payment card: never auto-clicked. Open the account and decide there.",
-    id: "Kartu checkout/pembayaran: tidak pernah di-auto-klik. Buka akunnya dan putuskan di sana.",
+    en: "Money/destructive card: never auto-clicked. Open the account and decide there.",
+    id: "Kartu uang/destruktif: tidak pernah di-auto-klik. Buka akunnya dan putuskan di sana.",
   },
   pendingCardUnknown: {
     en: "Not on this account's trust list yet.",

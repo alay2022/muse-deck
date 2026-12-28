@@ -764,7 +764,7 @@ html[data-theme="dark"] #status-route.route-fail { color: var(--danger); }
 .tour-spacer { flex: 1; }
 .tour-actions .btn { min-height: 30px; font-size: 0.8125rem; }
 
-/* ---------- announcement board (v0.5.0) ---------- */
+/* ---------- announcement board (v0.5.1) ---------- */
 /* Scrollable flex backdrop + margin:auto card, vh->dvh fallback,
    JS innerHeight clamp in fitAnnouncement(): the footer buttons
    (Join / Close) can never clip off-screen, same rule as modal. */

@@ -229,4 +229,34 @@ const ok = (label) => console.log(`PASS ${++passed} ${label}`);
   ok("transcript continue/cancel widget ignored");
 }
 
+// 10. Read-action labels on a marked connector card are found
+// (Search / Don't search), so the read-only smart tier can work.
+{
+  const body = new El("body");
+  const log = body.add(new El("div", "", { role: "log" }));
+  const search = btn("Search");
+  log.add(
+    card("Search Gmail for the invoice?", [search, btn("Don't search")], marked),
+  );
+  const found = runFinder(body);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].allowBtn, search);
+  ok("marked read-action connector card, Search/Don't search");
+}
+
+// 11. Combined shape with ONE Deny but per-item Allow buttons:
+// never guess which item the first Allow approves.
+{
+  const body = new El("body");
+  body.add(
+    card(
+      "Ren needs approval: send email and post update",
+      [btn("Allow once"), btn("Allow once"), btn("Deny")],
+      marked,
+    ),
+  );
+  assert.equal(runFinder(body).length, 0);
+  ok("combined one-deny many-allow card skipped");
+}
+
 console.log(`\nALL ${passed} CHECKS PASSED`);

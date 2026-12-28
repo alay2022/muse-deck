@@ -867,6 +867,7 @@ fn handle_auto_approve_signal(app: &AppHandle, account_id: &str, signal: autoapp
                 chat: chat.clone(),
                 summary: report.summary.clone(),
                 checkout: report.is_checkout(),
+                destructive: autoapprove::is_destructive_text(&report.summary),
                 first_seen: now_secs(),
             };
             match autoapprove::decide(&config, true, &report, &chat) {

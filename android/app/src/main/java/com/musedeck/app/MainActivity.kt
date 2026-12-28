@@ -504,7 +504,7 @@ class MainActivity : AppCompatActivity() {
     private var agentProbeCursor: Int = 0
     private var tourMode: TourMode = TourMode.FIRST_RUN
     private var pendingWhatsNew: Boolean = false
-    // Papan pengumuman v0.5.0: paksa tampil tiap aplikasi dibuka,
+    // Papan pengumuman v0.5.1: paksa tampil tiap aplikasi dibuka,
     // tanpa penanda "sudah dilihat" — tutup hanya untuk sesi ini,
     // tombol ✨ di header Chat membukanya lagi (AnnouncementBoard.kt).
     private var announcementDialog: AlertDialog? = null
@@ -1517,7 +1517,7 @@ class MainActivity : AppCompatActivity() {
             pendingRoomDmPeer = null
             openRoomFromNotification(slug, dmPeer)
         }
-        // Papan pengumuman v0.5.0 dipaksa tampil tiap launch.
+        // Papan pengumuman v0.5.1 dipaksa tampil tiap launch.
         // Tour pertama (pengguna baru) jalan dulu supaya papan
         // dibaca dalam bahasa pilihan dan tidak menumpuk tour;
         // tour "Yang baru" sekali-tampil menunggu di belakang
@@ -2563,14 +2563,14 @@ class MainActivity : AppCompatActivity() {
             }
         bellFrame.addView(bellBadge)
         header.addView(bellFrame)
-        // Tombol kecil papan pengumuman v0.5.0: papan dipaksa
+        // Tombol kecil papan pengumuman v0.5.1: papan dipaksa
         // tampil tiap launch, tombol ini membukanya lagi sesudah
         // ditutup (tutup hanya untuk sesi ini).
         header.addView(navButton(
             "✨",
             s(
-                "Yang baru di v0.5.0 — buka papan pengumuman",
-                "What's new in v0.5.0 — open the announcement board"
+                "Yang baru di v0.5.1 — buka papan pengumuman",
+                "What's new in v0.5.1 — open the announcement board"
             )
         ) { showAnnouncementBoard() })
         content.addView(header)
@@ -18196,7 +18196,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Papan pengumuman v0.5.0: dipaksa tampil tiap aplikasi
+     * Papan pengumuman v0.5.1: dipaksa tampil tiap aplikasi
      * dibuka, tanpa penanda "sudah dilihat" tersimpan. Menutup
      * (tombol Tutup / Back / ketuk luar) hanya menyembunyikan
      * untuk sesi ini; launch berikutnya tampil lagi, dan tombol
@@ -18219,14 +18219,14 @@ class MainActivity : AppCompatActivity() {
         container.addView(
             label(
                 s(
-                    "Rilis besar sejak v0.4.0 — room makin matang, " +
-                        "Project makin rapi, dan persetujuan tidak " +
-                        "perlu dijaga terus. Semua yang baru ada " +
-                        "di bawah ini.",
-                    "A big release since v0.4.0 — rooms grew up, " +
-                        "Projects got organised, and approvals " +
-                        "need less babysitting. Everything new " +
-                        "is below."
+                    "Lanjutan fokus dari v0.5.0: auto-approve " +
+                        "smart sekarang menangani kartu persetujuan " +
+                        "konektor juga, dengan tier smart baca-saja. " +
+                        "Semua dari v0.5.0 tetap ada di bawah ini.",
+                    "A focused follow-up to v0.5.0: smart " +
+                        "auto-approve now handles connector " +
+                        "approval cards too, with a read-only smart " +
+                        "tier. Everything from v0.5.0 is still below."
                 ),
                 15f, color = inkSecondary
             )
@@ -18266,11 +18266,11 @@ class MainActivity : AppCompatActivity() {
             label(
                 s(
                     "Papan ini tampil tiap kamu membuka Muse Deck " +
-                        "v0.5.0. Menutupnya hanya menyembunyikan " +
+                        "v0.5.1. Menutupnya hanya menyembunyikan " +
                         "untuk sekarang — buka lagi kapan saja " +
                         "lewat tombol ✨ di atas tab Chat.",
                     "This board shows every time you open Muse " +
-                        "Deck v0.5.0. Closing it only hides it " +
+                        "Deck v0.5.1. Closing it only hides it " +
                         "for now — reopen it any time with the " +
                         "✨ button above the Chat tab."
                 ),
@@ -18280,8 +18280,8 @@ class MainActivity : AppCompatActivity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle(
                 s(
-                    "Selamat datang di Muse Deck v0.5.0",
-                    "Welcome to Muse Deck v0.5.0"
+                    "Selamat datang di Muse Deck v0.5.1",
+                    "Welcome to Muse Deck v0.5.1"
                 )
             )
             .setView(ScrollView(this).apply { addView(container) })
@@ -20384,6 +20384,7 @@ class MainActivity : AppCompatActivity() {
                     chat = chat,
                     summary = report.summary,
                     checkout = report.isCheckout(),
+                    destructive = isDestructiveText(report.summary),
                     firstSeenMs = System.currentTimeMillis()
                 )
                 when (val decision = autoApproveDecide(
@@ -20572,12 +20573,12 @@ class MainActivity : AppCompatActivity() {
             })
             box.addView(
                 label(
-                    if (card.checkout) {
+                    if (card.checkout || card.destructive) {
                         s(
-                            "Kartu checkout/pembayaran: tidak " +
-                                "pernah di-auto-klik. Buka akunnya " +
-                                "dan putuskan di sana.",
-                            "Checkout/payment card: never " +
+                            "Kartu uang/destruktif: tidak pernah " +
+                                "di-auto-klik. Buka akunnya dan " +
+                                "putuskan di sana.",
+                            "Money/destructive card: never " +
                                 "auto-clicked. Open the account " +
                                 "and decide there."
                         )
@@ -20611,7 +20612,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 actions.addView(button)
             }
-            if (!card.checkout) {
+            if (!card.checkout && !card.destructive) {
                 if (card.site.isNotEmpty()) {
                     addAction(s("Percaya situs ${card.site}", "Trust site ${card.site}")) {
                         trustAutoApprove(
@@ -20768,6 +20769,66 @@ class MainActivity : AppCompatActivity() {
             isEnabled = config.enabled
             setPadding(0, dp(8), 0, dp(4))
             setOnCheckedChangeListener { _, checked ->
+                if (checked && account.autoApprove.enabled &&
+                    !account.autoApprove.smart
+                ) {
+                    // DWYOR: explicit acceptance before smart
+                    // clicks anything, same as desktop.
+                    isChecked = false
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle(s(
+                            "Nyalakan mode smart untuk " +
+                                "${account.name}? (DWYOR)",
+                            "Turn on smart mode for " +
+                                "${account.name}? (DWYOR)"
+                        ))
+                        .setMessage(s(
+                            "Kartu risiko rendah (buka situs, " +
+                                "unduh, konektor baca-saja) akan " +
+                                "di-approve sendiri tanpa daftar " +
+                                "percaya. Kartu destruktif dan " +
+                                "uang selalu menunggumu; " +
+                                "kirim/posting/unggah/tulisan " +
+                                "konektor tetap butuh kepercayaan. " +
+                                "Deteksi bisa salah baca — " +
+                                "risikonya tanggung sendiri. " +
+                                "Jangan jalankan watcher " +
+                                "auto-approve lain di akun sama " +
+                                "bersamaan.",
+                            "Low-risk cards (open site, " +
+                                "download, read-only connector) " +
+                                "will approve themselves without " +
+                                "a trust entry. Destructive and " +
+                                "money cards always wait; " +
+                                "send/post/upload/connector " +
+                                "writes still need trust. " +
+                                "Detection can misread a card — " +
+                                "the risk is yours. Do not run " +
+                                "another auto-approve watcher on " +
+                                "the same account at the same time."
+                        ))
+                        .setNegativeButton(
+                            s("Batal", "Cancel"), null
+                        )
+                        .setPositiveButton(
+                            s("Saya paham, nyalakan",
+                                "I understand, turn it on")
+                        ) { _, _ ->
+                            account.autoApprove =
+                                account.autoApprove.copy(smart = true)
+                            saveAccounts()
+                            isChecked = true
+                            toast(s(
+                                "Mode smart nyala untuk " +
+                                    "${account.name} (DWYOR).",
+                                "Smart mode on for " +
+                                    "${account.name} (DWYOR)."
+                            ))
+                            reevaluatePendingAutoApprove(account)
+                        }
+                        .show()
+                    return@setOnCheckedChangeListener
+                }
                 account.autoApprove = account.autoApprove.copy(
                     smart = checked && account.autoApprove.enabled
                 )

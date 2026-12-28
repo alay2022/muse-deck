@@ -3,7 +3,7 @@
 All notable changes to Muse Deck. Release downloads and checksums are on
 [GitHub Releases](https://github.com/moccalatte/muse-deck/releases).
 
-## Unreleased
+## v0.5.1
 
 - **Auto-approve handles connector cards** — marked approval
   cards inline in the transcript and action-labelled buttons

@@ -46,8 +46,13 @@ pub const TRUST_CAP: usize = 100;
 pub const LOG_CAP: usize = 200;
 /// Pending unknown cards kept per account.
 pub const PENDING_CAP: usize = 20;
-/// Card summary length kept for the inbox and the log.
-pub const SUMMARY_CAP: usize = 600;
+/// Card summary length kept for the decision. Covers the whole
+/// marked card (4000 chars in the page finder) so wording past a
+/// short prefix cannot hide from the native decision and loop
+/// click-missed; the stored click log keeps a shorter summary.
+pub const SUMMARY_CAP: usize = 4000;
+/// Click-log summary length kept on disk.
+pub const LOG_SUMMARY_CAP: usize = 600;
 
 /// The fixed action categories a card can be classified into,
 /// derived from card text by `category_for`. Anything that does
@@ -219,6 +224,20 @@ pub const CHECKOUT_KEYWORDS: &[&str] = &[
     "transfer dana",
     "kartu kredit",
     "kartu debit",
+    "transfer funds",
+    "donate",
+    "donation",
+    "donating",
+    "withdraw",
+    "withdrawal",
+    "deposit",
+    "send money",
+    "wire transfer",
+    "donasi",
+    "sumbangan",
+    "tarik tunai",
+    "setor tunai",
+    "kirim uang",
 ];
 
 /// Per-account auto-approve settings, stored on the account.
@@ -588,6 +607,58 @@ const WRITE_VERBS: &[&str] = &[
     "menjalankan",
     "eksekusi",
     "mengakses akun",
+    "accept",
+    "accepting",
+            "close",
+    "closing",
+    "label",
+    "labeling",
+    "organise",
+    "organising",
+    "organize",
+    "organizing",
+    "submit",
+    "submitting",
+    "install",
+    "installing",
+    "respond",
+    "responding",
+    "react",
+    "reacting",
+    "pin",
+    "pinning",
+    "unpin",
+    "mute",
+    "muting",
+    "unmute",
+    "block",
+    "blocking",
+    "unblock",
+    "report",
+    "reporting",
+    "vote",
+    "voting",
+    "assign",
+    "assigning",
+    "rsvp",
+    "terima",
+    "menerima",
+            "tutup",
+    "menutup",
+    "rapikan",
+    "merapikan",
+    "ajukan",
+    "mengajukan",
+    "pasang",
+    "memasang",
+    "beri label",
+    "keluarkan",
+    "blokir",
+    "memblokir",
+    "laporkan",
+    "melaporkan",
+    "tetapkan",
+    "menetapkan",
 ];
 const SERVICE_NOUNS: &[&str] = &[
     "connector",
@@ -761,6 +832,16 @@ pub fn is_destructive_text(text: &str) -> bool {
         "kata sandi",
         "kredensial",
         "kunci rahasia",
+        "remove",
+        "removing",
+        "kick",
+        "ban",
+        "purge",
+        "clear all",
+        "empty trash",
+        "keluarkan",
+        "blokir",
+        "memblokir",
     ];
     let lower = text.to_lowercase();
     WORDS.iter().any(|w| contains_word(&lower, w))
@@ -827,8 +908,7 @@ pub fn decide(
         // covers the read tier; trusting "connector-read" never
         // covers connector writes.
         if config.trusted_categories.iter().any(|trusted| {
-            trusted == category
-                || (category == "connector-read" && trusted == "connector")
+            trusted == category || (category == "connector-read" && trusted == "connector")
         }) {
             return Decision::Click(MatchedBy::Category);
         }
@@ -849,8 +929,15 @@ pub fn decide(
     let smart_write_veto = WRITE_VERBS
         .iter()
         .filter(|v| !matches!(**v, "download" | "downloading" | "unduh" | "mengunduh"))
-        .any(|v| contains_word(&summary_lower, v));
-    if config.smart && !smart_write_veto
+        .any(|v| contains_word(&summary_lower, v))
+        // "Download and open it" runs what it fetched: opening is
+        // only low-risk for open-site/connector-read cards.
+        || (card.category() == Some("download")
+            && ["open", "buka", "membuka"]
+                .iter()
+                .any(|v| contains_word(&summary_lower, v)));
+    if config.smart
+        && !smart_write_veto
         && matches!(
             card.category(),
             Some("open-site") | Some("download") | Some("connector-read")
@@ -874,6 +961,8 @@ pub struct PendingCard {
     pub chat: String,
     pub summary: String,
     pub checkout: bool,
+    /// Destructive wording: never auto-clicked, no trust offer.
+    pub destructive: bool,
     pub first_seen: u64,
 }
 
@@ -912,7 +1001,7 @@ impl LogEntry {
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect::<String>()
             .chars()
-            .take(SUMMARY_CAP)
+            .take(LOG_SUMMARY_CAP)
             .collect();
         if !matches!(
             self.matched_by.as_str(),
@@ -1029,12 +1118,12 @@ const PAGE_CORE: &str = r#"
   var ALLOW_ONCE = /^(allow once|approve once|izinkan sekali|setujui sekali)\b/;
   var ALLOW = /^(allow|approve|accept|izinkan|setujui|terima)\b/;
   var ALLOW_ALWAYS = /^(always allow|always approve|selalu izinkan|selalu setujui)\b/;
-  var ACTION_ALLOW = /^(send|post|publish|share|reply|comment|create|update|edit|add|invite|join|follow|connect|grant|authorize|kirim|posting|publikasikan|bagikan|balas|komentar|buat|ubah|tambah|undang|gabung|ikuti|hubungkan)\b/;
+  var ACTION_ALLOW = /^(send|post|publish|share|reply|comment|create|update|edit|add|invite|join|follow|connect|grant|authorize|read|search|check|view|list|fetch|find|open|download|kirim|posting|publikasikan|bagikan|balas|komentar|buat|ubah|tambah|undang|gabung|ikuti|hubungkan|baca|cari|cek|lihat|tampilkan|buka|unduh|periksa)\b/;
   var DENY = /^(deny|reject|decline|cancel|not now|skip|dismiss|no|don't|do not|tolak|batalkan|batal|lewati|nanti saja|tidak|jangan)\b/;
   var CONTEXT = /(allow|approve|permission|izinkan|setujui|persetujuan)/;
   var STRONG_CONTEXT = /(needs? (your )?approval|approval required|waiting for (your )?approval|permission|membutuhkan persetujuan|perlu persetujuan|menunggu persetujuan|meminta izin|izin untuk)/;
   var MARKER = '[data-testid="hatch-inline-approval-card"]';
-  var CHECKOUT = /(^|[^a-z0-9])(checkout|buy|buying|purchase|purchasing|pay|paying|payment|paid|order|ordering|price|pricing|cart|billing|invoice|refund|subscribe|subscription|credit card|debit card|bank transfer|charge|charged|top up|total due|amount due|beli|membeli|pembelian|bayar|membayar|pembayaran|harga|keranjang|tagihan|langganan|pesan sekarang|kasir|transaksi|transfer uang|transfer dana|kartu kredit|kartu debit)([^a-z0-9]|$)/;
+  var CHECKOUT = /(^|[^a-z0-9])(checkout|buy|buying|purchase|purchasing|pay|paying|payment|paid|order|ordering|price|pricing|cart|billing|invoice|refund|subscribe|subscription|credit card|debit card|bank transfer|charge|charged|top up|total due|amount due|beli|membeli|pembelian|bayar|membayar|pembayaran|harga|keranjang|tagihan|langganan|pesan sekarang|kasir|transaksi|transfer uang|transfer dana|kartu kredit|kartu debit|transfer funds|donate|donation|donating|withdraw|withdrawal|deposit|send money|wire transfer|donasi|sumbangan|tarik tunai|setor tunai|kirim uang)([^a-z0-9]|$)/;
   var CURRENCY = /(^|[^a-z0-9])(rp|idr|usd|eur|sgd|\$|€|£)\s?[0-9]|[0-9]\s?(ribu|juta|dollars?|dolar)([^a-z0-9]|$)/;
 
   function visible(el) {
@@ -1137,12 +1226,18 @@ const PAGE_CORE: &str = r#"
         var rootButtons = markedRoot.querySelectorAll('button, [role="button"]');
         if (rootButtons.length > 16) continue;
         var rootDenies = 0;
+        var rootAllows = 0;
         for (var d = 0; d < rootButtons.length; d++) {
           if (rootButtons[d] === allowBtn || !visible(rootButtons[d])) continue;
           var denyLabel = label(rootButtons[d]);
-          if (denyLabel && denyLabel.length <= 40 && DENY.test(denyLabel)) rootDenies++;
+          if (!denyLabel || denyLabel.length > 40) continue;
+          if (DENY.test(denyLabel)) rootDenies++;
+          // Another allow/action button = combined multi-item
+          // card (per-item Allow + one Deny): never guess which
+          // item. Always-allow (rank 3) beside Allow once is fine.
+          else if (allowRank(denyLabel) >= 0 && allowRank(denyLabel) <= 2) rootAllows++;
         }
-        if (rootDenies !== 1) continue;
+        if (rootDenies !== 1 || rootAllows > 0) continue;
         var rootText = normalize(markedRoot.innerText || markedRoot.textContent || '');
         if (rootText.length < 10 || rootText.length > 4000) continue;
         var seenRoot = -1;
@@ -1289,7 +1384,7 @@ pub fn init_script(enabled_seed: bool, allow_loopback: bool) -> String {
       queue.push(['card', {{
         fingerprint: card.fingerprint,
         site: siteIn(card.text),
-        summary: card.text.slice(0, 600)
+        summary: card.text.slice(0, 4000)
       }}]);
     }}
     for (var fp in present) {{
@@ -1367,9 +1462,9 @@ pub fn click_script(
         encodeURIComponent(JSON.stringify(payload)));
     }} catch (e) {{}}
   }}
-  var DESTRUCTIVE = /(^|[^a-z0-9])(delete|deleting|remove all|erase|remove permanently|destroy|format|uninstall|revoke|wipe|drop table|terminate|disconnect|unlink|password|credential|secret key|api key|hapus|hapus permanen|menghapus|hapus semua|cabut akses|putuskan koneksi|hapus akun|kata sandi|kredensial|kunci rahasia)([^a-z0-9]|$)/;
+  var DESTRUCTIVE = /(^|[^a-z0-9])(delete|deleting|remove all|erase|remove permanently|destroy|format|uninstall|revoke|wipe|drop table|terminate|disconnect|unlink|password|credential|secret key|api key|hapus|hapus permanen|menghapus|hapus semua|cabut akses|putuskan koneksi|hapus akun|kata sandi|kredensial|kunci rahasia|remove|removing|kick|ban|purge|clear all|empty trash|keluarkan|blokir|memblokir)([^a-z0-9]|$)/;
   function isDestructive(text) {{ return DESTRUCTIVE.test(text.toLowerCase()); }}
-  var WRITE = /(^|[^a-z0-9])(send|post|publish|upload|share|create|update|edit|delete|remove|reply|comment|invite|add|move|rename|archive|mark|star|follow|join|connect|grant|authorize|save|write|compose|kirim|mengirim|posting|memposting|unggah|mengunggah|bagikan|membagikan|buat|membuat|ubah|mengubah|hapus|menghapus|balas|membalas|komentar|undang|mengundang|tambah|menambah|pindah|memindahkan|simpan|menyimpan|tulis|menulis|hubungkan|menghubungkan|ikuti|mengikuti|gabung|bergabung|tandai|menandai|arsipkan|mengarsipkan|sending|uploading|sharing|creating|updating|editing|replying|commenting|inviting|adding|moving|renaming|archiving|marking|following|joining|connecting|granting|authorizing|saving|writing|composing|book|booking|schedule|scheduling|forward|forwarding|merge|merging|enable|enabling|change|changing|cancel|canceling|cancelling|transfer|transferring|run|running|execute|executing|charge|charging|authorize access|grant access|jadwalkan|menjadwalkan|teruskan|meneruskan|gabungkan|mengaktifkan|aktifkan|batalkan|membatalkan|jalankan|menjalankan|eksekusi|mengakses akun)([^a-z0-9]|$)/;
+  var WRITE = /(^|[^a-z0-9])(send|post|publish|upload|share|create|update|edit|delete|remove|reply|comment|invite|add|move|rename|archive|mark|star|follow|join|connect|grant|authorize|save|write|compose|kirim|mengirim|posting|memposting|unggah|mengunggah|bagikan|membagikan|buat|membuat|ubah|mengubah|hapus|menghapus|balas|membalas|komentar|undang|mengundang|tambah|menambah|pindah|memindahkan|simpan|menyimpan|tulis|menulis|hubungkan|menghubungkan|ikuti|mengikuti|gabung|bergabung|tandai|menandai|arsipkan|mengarsipkan|sending|uploading|sharing|creating|updating|editing|replying|commenting|inviting|adding|moving|renaming|archiving|marking|following|joining|connecting|granting|authorizing|saving|writing|composing|book|booking|schedule|scheduling|forward|forwarding|merge|merging|enable|enabling|change|changing|cancel|canceling|cancelling|transfer|transferring|run|running|execute|executing|charge|charging|authorize access|grant access|jadwalkan|menjadwalkan|teruskan|meneruskan|gabungkan|mengaktifkan|aktifkan|batalkan|membatalkan|jalankan|menjalankan|eksekusi|mengakses akun|accept|accepting|close|closing|label|labeling|organise|organising|organize|organizing|submit|submitting|install|installing|respond|responding|react|reacting|pin|pinning|unpin|mute|muting|unmute|block|blocking|unblock|report|reporting|vote|voting|assign|assigning|rsvp|terima|menerima|tutup|menutup|rapikan|merapikan|ajukan|mengajukan|pasang|memasang|beri label|keluarkan|blokir|memblokir|laporkan|melaporkan|tetapkan|menetapkan)([^a-z0-9]|$)/;
   var readOnlyGuard = {read_only};
   var target = {fp_json};
   var probe = {probe_json};
@@ -1555,6 +1650,19 @@ mod tests {
             "Open example.com and remove all photos? Allow Deny",
             "Download the report and run the installer? Allow Deny",
             "Cek kalender dan jadwalkan rapat? Izinkan Tolak",
+            // Verb-gap regressions (v0.5.1 sweep): a read verb
+            // plus a quieter write verb is still a write.
+            "Check your calendar and accept the meeting invitation? Allow Deny",
+            "List GitHub issues and close them? Allow Deny",
+            "Read email in Gmail and label it? Allow Deny",
+            "Search Drive and organize files? Allow Deny",
+            "Cek kalender dan terima undangannya? Izinkan Tolak",
+            "Open example.com and submit the form? Allow Deny",
+            "Open example.com and install the extension? Allow Deny",
+            "Download the file and open it? Allow Deny",
+            "Remove this member from the group? Allow Deny",
+            "Transfer funds to this account? Allow Deny",
+            "Donate to this charity? Allow Deny",
         ] {
             assert!(
                 matches!(
@@ -1697,35 +1805,17 @@ mod tests {
             ("Allow Muse to upload the photo?", Some("upload")),
             ("Izinkan Muse unggah foto?", Some("upload")),
             ("Allow Muse to use the Gmail connector?", Some("connector")),
-            (
-                "List issues on GitHub? Allow Deny",
-                Some("connector-read"),
-            ),
-            (
-                "Read email in Gmail? Allow Deny",
-                Some("connector-read"),
-            ),
-            (
-                "Check your calendar? Allow Deny",
-                Some("connector-read"),
-            ),
-            (
-                "Cek kalender kamu? Izinkan Tolak",
-                Some("connector-read"),
-            ),
+            ("List issues on GitHub? Allow Deny", Some("connector-read")),
+            ("Read email in Gmail? Allow Deny", Some("connector-read")),
+            ("Check your calendar? Allow Deny", Some("connector-read")),
+            ("Cek kalender kamu? Izinkan Tolak", Some("connector-read")),
             // Write verbs anywhere kill the read tier.
             (
                 "Read and reply to email in Gmail? Send Don't send",
                 Some("send-email"),
             ),
-            (
-                "Mark email as read in Gmail? Allow Deny",
-                None,
-            ),
-            (
-                "Send email via Gmail? Send Don't send",
-                Some("send-email"),
-            ),
+            ("Mark email as read in Gmail? Allow Deny", Some("connector")),
+            ("Send email via Gmail? Send Don't send", Some("send-email")),
             ("Allow Muse to use this connector?", Some("connector")),
             ("Izinkan Muse memakai konektor ini?", Some("connector")),
             ("Allow Muse to access your device?", Some("device")),
@@ -1846,13 +1936,13 @@ mod tests {
             site: "muse.ai".to_string(),
             category: Some("everything".to_string()),
             chat: "/".to_string(),
-            summary: "x".repeat(500),
+            summary: "x".repeat(700),
             matched_by: "forged".to_string(),
         }]);
         assert_eq!(cleaned[0].site, "");
         assert_eq!(cleaned[0].category, None);
         assert_eq!(cleaned[0].chat, "");
-        assert_eq!(cleaned[0].summary.chars().count(), SUMMARY_CAP);
+        assert_eq!(cleaned[0].summary.chars().count(), LOG_SUMMARY_CAP);
         assert_eq!(cleaned[0].matched_by, "");
         // "smart" is a real matched_by the click path writes; the
         // sanitizer must not blank it on load/backup.

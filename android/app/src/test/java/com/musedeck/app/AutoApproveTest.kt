@@ -311,7 +311,7 @@ class AutoApproveTest {
         assertEquals("", cleaned[0].site)
         assertNull(cleaned[0].category)
         assertEquals("", cleaned[0].chat)
-        assertEquals(AUTO_APPROVE_SUMMARY_CAP, cleaned[0].summary.length)
+        assertEquals(AUTO_APPROVE_LOG_SUMMARY_CAP, cleaned[0].summary.length)
         assertEquals("", cleaned[0].matchedBy)
     }
 

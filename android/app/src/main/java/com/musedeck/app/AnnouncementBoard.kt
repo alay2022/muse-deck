@@ -1,7 +1,7 @@
 package com.musedeck.app
 
 /**
- * Papan pengumuman v0.5.0 (announcement board).
+ * Papan pengumuman v0.5.1 (announcement board).
  *
  * Sengaja TIDAK digerbangi penanda "sudah dilihat" tersimpan
  * (beda dengan tour "Yang baru" di UiLanguage.kt): papan tampil
@@ -14,7 +14,7 @@ package com.musedeck.app
  * desktop: src/announcement.ts + copy di src/i18n.ts — id dan
  * isi jaga tetap sinkron (tests/announcement-board.test.mjs).
  */
-const val ANNOUNCEMENT_VERSION = "0.5.0"
+const val ANNOUNCEMENT_VERSION = "0.5.1"
 
 /** Tautan gabung komunitas, dibuka di browser sistem. */
 const val ANNOUNCEMENT_JOIN_URL = "https://lynk.id/morphosis"
@@ -149,8 +149,8 @@ val ANNOUNCEMENT_SECTIONS: List<AnnouncementSection> = listOf(
                 id = "smart-approve",
                 titleId = "Auto-approve smart (DWYOR)",
                 titleEn = "Smart auto-approve (DWYOR)",
-                bodyId = "Nyalakan Auto-approve, lalu Mode smart: kartu persetujuan risiko rendah (buka situs, unduh, konektor baca-saja) approve sendiri biar tugas tidak macet saat kamu pergi. Kartu destruktif dan uang selalu menunggumu; kirim, posting, unggah, dan tulisan konektor tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
-                bodyEn = "Turn on Auto-approve, then Smart mode: low-risk approval cards (open a site, download, read-only connector) approve themselves so tasks do not stall while you are away. Destructive and money cards always wait for you; sending, posting, uploading and connector writes still need your trust list. Off by default, every click logged — DWYOR, the risk is yours."
+                bodyId = "Nyalakan Auto-approve, lalu Mode smart: kartu persetujuan risiko rendah (buka situs, unduh, aksi konektor baca-saja seperti cek kalender atau baca email) approve sendiri — kartu konektor inline di chat sekarang dikenali juga biar tugas tidak macet saat kamu pergi. Kartu destruktif dan uang selalu menunggumu; kirim, posting, unggah, dan tulisan konektor tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
+                bodyEn = "Turn on Auto-approve, then Smart mode: low-risk approval cards (open a site, download, read-only connector actions like checking a calendar or reading email) approve themselves — connector cards inline in the chat are now recognised too so tasks do not stall while you are away. Destructive and money cards always wait for you; sending, posting, uploading and connector writes still need your trust list. Off by default, every click logged — DWYOR, the risk is yours."
             )
         )
     ),

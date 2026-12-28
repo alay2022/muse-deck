@@ -70,6 +70,7 @@ interface PendingAutoApproveCard {
   chat: string;
   summary: string;
   checkout: boolean;
+  destructive?: boolean;
   firstSeen: number;
 }
 
@@ -820,7 +821,7 @@ interface ModalOptions {
 
 let modalOpen = false;
 
-// Announcement board (v0.5.0, announcement.ts): forced on every
+// Announcement board (v0.5.1, announcement.ts): forced on every
 // launch, no persisted seen flag — closing hides it only for this
 // session and the rail megaphone reopens it.
 let announcementOpen = false;
@@ -4533,7 +4534,7 @@ function renderInbox() {
         </span>
       </div>
       <p class="inbox-card-summary">${escapeHtml(card.summary)}</p>
-      <p class="note inbox-card-note">${escapeHtml(card.checkout ? t("pendingCardCheckout") : t("pendingCardUnknown"))}</p>
+      <p class="note inbox-card-note">${escapeHtml((card.checkout || card.destructive) ? t("pendingCardCheckout") : t("pendingCardUnknown"))}</p>
       <div class="inbox-card-actions"></div>`;
     const actions = item.querySelector(".inbox-card-actions") as HTMLElement;
     const addAction = (label: string, handler: () => void, primary = false) => {
@@ -4544,7 +4545,7 @@ function renderInbox() {
       button.addEventListener("click", handler);
       actions.appendChild(button);
     };
-    if (!card.checkout) {
+    if (!card.checkout && !card.destructive) {
       if (card.site) {
         addAction(t("trustThisSite"), () =>
           void trustAutoApprove(card.accountId, "site", card.site, card.site),
@@ -6357,7 +6358,7 @@ function startTourTopic(topic: NonNullable<TourStep["topic"]>) {
 }
 
 // ------------------------------------------------- announcement board
-// v0.5.0 board (announcement.ts): forced on every launch. There is
+// v0.5.1 board (announcement.ts): forced on every launch. There is
 // no persisted "seen" marker anywhere — hideAnnouncementBoard only
 // hides it until the next launch, and the rail megaphone reopens it.
 
@@ -6648,7 +6649,7 @@ async function main() {
     syncOverlayInert();
     (uiLanguage() === "id" ? $("pick-id") : $("pick-en")).focus();
   } else {
-    // Announcement board: forced on EVERY launch of v0.5.0, with
+    // Announcement board: forced on EVERY launch of v0.5.1, with
     // no seen marker — closing it only hides it until next launch
     // and the rail megaphone reopens it. The once-only What's-new
     // tour (existing users updating) waits behind the board; the

@@ -304,7 +304,7 @@ class AutoApproveTest {
             listOf(
                 AutoApproveLogEntry(
                     1L, "a1", "muse.ai", "everything", "/",
-                    "x".repeat(500), "forged"
+                    "x".repeat(700), "forged"
                 )
             )
         )

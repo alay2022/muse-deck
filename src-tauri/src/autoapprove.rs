@@ -348,7 +348,7 @@ impl AutoApproveConfig {
             self.smart = false;
             self.warned = false;
             self.approve_all = true;
-        } else if !self.all_default_migrated && !self.enabled {
+        } else if !self.all_default_migrated && !self.enabled && !self.warned {
             self.enabled = true;
             self.approve_all = true;
             self.smart = false;
@@ -1353,6 +1353,22 @@ const PAGE_CORE: &str = r#"
     return hex(h1) + hex(h2);
   }
 
+  // Per-element instance id: two identical cards alive at
+  // once (agent asks the same thing twice in a room) must not
+  // share one fingerprint, or the second stalls forever
+  // behind the first card's clicked state. The id lives on
+  // the container element, so scan and click re-find agree.
+  var instanceSeq = Math.floor(Math.random() * 1000000);
+  function instanceId(el) {
+    try {
+      if (!el.__museDeckAaInstance) {
+        instanceSeq++;
+        el.__museDeckAaInstance = instanceSeq;
+      }
+      return el.__museDeckAaInstance;
+    } catch (e) { return 0; }
+  }
+
   function siteIn(text) {
     var lower = text.toLowerCase();
     var re = /([a-z0-9-]+(?:\.[a-z0-9-]+)+)/g;
@@ -1444,18 +1460,34 @@ const PAGE_CORE: &str = r#"
   }
 
   function findCardsInner() {
-    var buttons = document.querySelectorAll('button, [role="button"]');
+    var allButtons = document.querySelectorAll('button, [role="button"]');
     var cards = [];
-    // The 600-button scan cap, as a set: a marked root is
-    // processed once (below), and its best Allow must still be
-    // one the capped main loop would have reached.
-    var capped = null;
-    if (typeof Set === 'function') {
-      capped = new Set();
-      for (var c = 0; c < buttons.length && c < 600; c++) {
-        capped.add(buttons[c]);
-      }
+    // Scan window: approval cards sit at the END of a long
+    // standby transcript, so the 600-button cap takes the
+    // last 600, not the first. Marked roots are always
+    // included wherever they sit (connector cards are the
+    // real ones), capped at 20 roots.
+    var buttons = [];
+    var seenBtn = (typeof Set === 'function') ? new Set() : null;
+    function pushBtn(b) {
+      if (!b) return;
+      if (seenBtn) { if (seenBtn.has(b)) return; seenBtn.add(b); }
+      else if (buttons.indexOf(b) >= 0) return;
+      buttons.push(b);
     }
+    try {
+      var roots = allButtons.length > 600
+        ? document.querySelectorAll(MARKER) : [];
+      for (var r = 0; r < roots.length && r < 20; r++) {
+        var rb = buttonsIn(roots[r]);
+        for (var q = 0; q < rb.length; q++) pushBtn(rb[q]);
+      }
+    } catch (e) {}
+    var startAt = Math.max(0, allButtons.length - 600);
+    for (var c = startAt; c < allButtons.length; c++) {
+      pushBtn(allButtons[c]);
+    }
+    var capped = seenBtn;
     var doneRoots = (typeof Set === 'function') ? new Set() : null;
     var doneRootList = [];
     function rootDone(root) {
@@ -1466,7 +1498,7 @@ const PAGE_CORE: &str = r#"
       if (doneRoots) doneRoots.add(root);
       else doneRootList.push(root);
     }
-    for (var i = 0; i < buttons.length && i < 600; i++) {
+    for (var i = 0; i < buttons.length; i++) {
       var allowBtn = buttons[i];
       // Cheap checks first: no layout/style/text reads for a
       // disabled button, a button in an already-processed
@@ -1517,6 +1549,10 @@ const PAGE_CORE: &str = r#"
           if (denyBtns[e] !== bestBtn) rootDenies++;
         }
         if (!bestBtn || rootDenies < 1) continue;
+        var rootDisabled = 0;
+        for (var dd = 0; dd < rootButtons.length; dd++) {
+          if (rootButtons[dd] && rootButtons[dd].disabled) rootDisabled++;
+        }
         var rootText = textOf(markedRoot);
         if (rootText.length < 10 || rootText.length > 4000) continue;
         cards.push({
@@ -1524,9 +1560,9 @@ const PAGE_CORE: &str = r#"
           allowBtn: bestBtn,
           rank: bestRank,
           text: rootText,
-          fingerprint: fingerprint(rootText + '|' + rootButtons.length + '|' + rootDenies)
+          fingerprint: fingerprint(rootText + '|' + rootButtons.length + '|' + rootDenies + '|' + rootDisabled) + '-' + instanceId(markedRoot)
         });
-        if (cards.length >= 5) break;
+        if (cards.length >= 10) break;
         continue;
       }
       var node = allowBtn.parentElement;
@@ -1573,14 +1609,14 @@ const PAGE_CORE: &str = r#"
         allowBtn: allowBtn,
         rank: rank,
         text: cardText,
-        fingerprint: fingerprint(cardText + '|' + (containerButtons ? containerButtons.length : 0))
+        fingerprint: fingerprint(cardText + '|' + (containerButtons ? containerButtons.length : 0)) + '-' + instanceId(container)
       };
       if (existing >= 0) {
         if (rank < cards[existing].rank) cards[existing] = entry;
         continue;
       }
       cards.push(entry);
-      if (cards.length >= 5) break;
+      if (cards.length >= 10) break;
     }
     return cards;
   }
@@ -1600,8 +1636,14 @@ pub fn init_script(enabled_seed: bool, allow_loopback: bool) -> String {
     };
     format!(
         r#"(function () {{
+  // Top frame + https only: on Windows init scripts run in
+  // every subframe, and a Muse Space (same-origin host frame +
+  // blob: document) must never be navigated by our signals or
+  // scanned as the account page.
+  if (window.top !== window.self) return;
   var host = location.hostname.toLowerCase();
   if (!(host === 'muse.ai' || host.endsWith('.muse.ai'){loopback_check})) return;
+  if (location.protocol !== 'https:' && host !== '127.0.0.1' && host !== 'localhost') return;
   var seed = {enabled_seed};
   try {{
     if (localStorage.getItem('__museDeckAutoApprove') === null) {{
@@ -1932,7 +1974,7 @@ mod tests {
         // a stored enabled=true expands to ALL, an explicit
         // approveAll false is the only legacy switch.
         let old_off: AutoApproveConfig =
-            serde_json::from_str(r#"{"enabled":false,"warned":true}"#).unwrap();
+            serde_json::from_str(r#"{"enabled":false}"#).unwrap();
         assert!(!old_off.enabled);
         assert!(old_off.approve_all);
         assert!(!old_off.all_default_migrated);
@@ -1947,6 +1989,13 @@ mod tests {
             decide(&migrated, true, &card, "/chat/abc"),
             Decision::Click(MatchedBy::All)
         );
+        // A pre-marker off WITH warned=true is an explicit
+        // opt-out (user saw the warning, then turned it off):
+        // never migrate it on.
+        let pre_opt_out: AutoApproveConfig =
+            serde_json::from_str(r#"{"enabled":false,"warned":true}"#).unwrap();
+        let pre_opt_out = pre_opt_out.sanitized(false);
+        assert!(!pre_opt_out.enabled && pre_opt_out.all_default_migrated);
         // …and an opt-out made after the migration (marker
         // stored) stays off across loads, forever.
         let opted_out: AutoApproveConfig = serde_json::from_str(

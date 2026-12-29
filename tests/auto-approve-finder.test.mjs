@@ -474,11 +474,14 @@ ok("money/destructive action labels EN+ID found on marked cards");
 // a repeat card differing only in a long order id is a new
 // card); only clock times are masked; button count included.
 {
-  const fpOf = (text, buttons = [btn("Allow"), btn("Deny")]) => {
+  const fpOfRaw = (text, buttons = [btn("Allow"), btn("Deny")]) => {
     const body = new El("body");
     body.add(card(text, buttons, marked));
     return runFinder(body)[0].fingerprint;
   };
+  // Base fingerprint only: instance suffix differs per element.
+  const fpOf = (text, buttons) =>
+    fpOfRaw(text, buttons).split("-")[0];
   assert.notEqual(
     fpOf("Approve 2 items for the team today"),
     fpOf("Approve 3 items for the team today"),

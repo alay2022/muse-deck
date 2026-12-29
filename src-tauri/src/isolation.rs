@@ -782,6 +782,7 @@ pub fn init_script(eff: &EffectiveIsolation) -> String {
   // and the shell never sees keys typed into the account page, so
   // reload/back/forward are handled here as well as in the toolbar.
   try {{
+    if (window.top === window.self)
     window.addEventListener('keydown', function (event) {{
       // Synthetic keydowns from page script must not reload,
       // navigate, or switch accounts.

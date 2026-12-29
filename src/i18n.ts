@@ -538,8 +538,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     id: "Blokir panggilan suara sepenuhnya (dikte tetap bisa)",
   },
   voiceCallNote: {
-    en: "Dictation and voice call are on: call media is TCP-only and UDP is blocked, so it cannot leak around the route over UDP. On Windows the TCP media follows the route policy; on macOS/Linux it may go direct, so the media server can see your real IP — DWYOR. Tick the full block above to stop calls entirely. Honest limit: an embedded frame on macOS/Linux that does not receive the isolation script keeps native WebRTC, so this is not a hard guarantee inside such frames. A call drops when the route changes, the app locks, or the account sleeps.",
-    id: "Dikte dan panggilan suara nyala: media panggilan hanya lewat TCP dan UDP diblokir, jadi tidak bisa bocor di luar jalur lewat UDP. Di Windows media TCP mengikuti kebijakan jalur; di macOS/Linux media bisa langsung, jadi server media bisa melihat IP aslimu — DWYOR. Centang blokir penuh di atas untuk menghentikan panggilan sepenuhnya. Batas jujur: frame tertanam di macOS/Linux yang tidak menerima script isolasi tetap memakai WebRTC asli, jadi ini bukan jaminan keras di dalam frame seperti itu. Panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
+    en: "Dictation and voice call are on: call media is TCP-only and UDP is blocked, so it cannot leak around the route over UDP. Desktop TCP media may go direct, so the media server can see your real IP — DWYOR. Tick the full block above to stop calls entirely. Honest limit: an embedded frame on macOS/Linux that does not receive the isolation script keeps native WebRTC, so this is not a hard guarantee inside such frames. A call drops when the route changes, the app locks, or the account sleeps.",
+    id: "Dikte dan panggilan suara nyala: media panggilan hanya lewat TCP dan UDP diblokir, jadi tidak bisa bocor di luar jalur lewat UDP. Media TCP desktop bisa langsung, jadi server media bisa melihat IP aslimu — DWYOR. Centang blokir penuh di atas untuk menghentikan panggilan sepenuhnya. Batas jujur: frame tertanam di macOS/Linux yang tidak menerima script isolasi tetap memakai WebRTC asli, jadi ini bukan jaminan keras di dalam frame seperti itu. Panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
   },
   micCamera: { en: "Microphone & camera", id: "Mikrofon & kamera" },
   micCameraNote: {
@@ -980,8 +980,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   },
   tourVoiceTitle: { en: "Voice call, TCP-only", id: "Panggilan suara, hanya TCP" },
   tourVoiceBody: {
-    en: "Dictation and voice call work with the VPN on: call media is TCP-only and UDP is blocked, so it cannot leak around the route over UDP, and echo cancellation stays on so the AI does not hear itself. On Windows the TCP media follows the route policy; on macOS/Linux it may go direct and the media server can see your real IP — DWYOR. Prefer no calls at all? Tick \u201cBlock voice call completely\u201d here in Privacy. A call drops when the route changes, the app locks, or the account sleeps.",
-    id: "Dikte dan panggilan suara bisa dipakai saat VPN nyala: media panggilan hanya TCP dan UDP diblokir, jadi tidak bisa bocor di luar jalur lewat UDP, dan peredam gema tetap nyala supaya AI tidak mendengar suaranya sendiri. Di Windows media TCP mengikuti kebijakan jalur; di macOS/Linux media bisa langsung dan server media bisa melihat IP aslimu — DWYOR. Tidak mau panggilan sama sekali? Centang \u201cBlokir panggilan suara sepenuhnya\u201d di Privasi ini. Panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
+    en: "Dictation and voice call work with the VPN on: call media is TCP-only and UDP is blocked, so it cannot leak around the route over UDP, and echo cancellation stays on so the AI does not hear itself. Desktop TCP media may go direct and the media server can see your real IP — DWYOR. Prefer no calls at all? Tick \u201cBlock voice call completely\u201d here in Privacy. A call drops when the route changes, the app locks, or the account sleeps.",
+    id: "Dikte dan panggilan suara bisa dipakai saat VPN nyala: media panggilan hanya TCP dan UDP diblokir, jadi tidak bisa bocor di luar jalur lewat UDP, dan peredam gema tetap nyala supaya AI tidak mendengar suaranya sendiri. Media TCP desktop bisa langsung dan server media bisa melihat IP aslimu — DWYOR. Tidak mau panggilan sama sekali? Centang \u201cBlokir panggilan suara sepenuhnya\u201d di Privasi ini. Panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
   },
   tourAppTitle: { en: "Leak test, backup & lock", id: "Tes kebocoran, backup & kunci" },
   tourAppBody: {
@@ -1439,8 +1439,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   },
   whatsNewVoiceTitle: { en: "Voice call works with the VPN on", id: "Panggilan suara bisa saat VPN nyala" },
   whatsNewVoiceBody: {
-    en: "Dictation and voice call are on: call media is TCP-only and UDP is blocked so it cannot leak around the route over UDP, with echo cancellation kept on. On Windows the TCP media follows the route policy; on macOS/Linux it may go direct and the media server can see your real IP — DWYOR. The full-block toggle lives in Privacy, and a call drops when the route changes, the app locks, or the account sleeps.",
-    id: "Dikte dan panggilan suara nyala: media panggilan hanya TCP dan UDP diblokir supaya tidak bocor di luar jalur lewat UDP, dengan peredam gema tetap nyala. Di Windows media TCP mengikuti kebijakan jalur; di macOS/Linux media bisa langsung dan server media bisa melihat IP aslimu — DWYOR. Saklar blokir penuh ada di Privasi, dan panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
+    en: "Dictation and voice call are on: call media is TCP-only and UDP is blocked so it cannot leak around the route over UDP, with echo cancellation kept on. Desktop TCP media may go direct and the media server can see your real IP — DWYOR. The full-block toggle lives in Privacy, and a call drops when the route changes, the app locks, or the account sleeps.",
+    id: "Dikte dan panggilan suara nyala: media panggilan hanya TCP dan UDP diblokir supaya tidak bocor di luar jalur lewat UDP, dengan peredam gema tetap nyala. Media TCP desktop bisa langsung dan server media bisa melihat IP aslimu — DWYOR. Saklar blokir penuh ada di Privasi, dan panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
   },
   whatsNewStabilityTitle: { en: "Sturdier everywhere", id: "Lebih kokoh di mana-mana" },
   whatsNewStabilityBody: {
@@ -1546,8 +1546,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   },
   announcementVoiceCallTitle: { en: "Voice call, TCP-only (UDP blocked)", id: "Panggilan suara, hanya TCP (UDP diblokir)" },
   announcementVoiceCallBody: {
-    en: "Dictation and voice call now work with the VPN on: call media is TCP-only and UDP is blocked, so it cannot leak around the route over UDP, and echo cancellation stays on. On Windows the TCP media follows the route policy; on macOS/Linux and Android it may go direct or through the tunnel depending on the route, and the media server can see the IP the media exits from — DWYOR. A full-block toggle lives in Privacy on both platforms, and a call drops when the route changes, the app locks, or the account sleeps.",
-    id: "Dikte dan panggilan suara sekarang bisa dipakai saat VPN nyala: media panggilan hanya TCP dan UDP diblokir, jadi tidak bisa bocor di luar jalur lewat UDP, dan peredam gema tetap nyala. Di Windows media TCP mengikuti kebijakan jalur; di macOS/Linux dan Android media bisa langsung atau lewat tunnel tergantung jalur, dan server media bisa melihat IP asal media itu — DWYOR. Saklar blokir penuh ada di Privasi di kedua platform, dan panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
+    en: "Dictation and voice call now work with the VPN on: call media is TCP-only and UDP is blocked, so it cannot leak around the route over UDP, and echo cancellation stays on. Desktop TCP media may go direct and the media server can see your real IP; on Android media rides the tunnel when the VPN is on — DWYOR. A full-block toggle lives in Privacy on both platforms, and a call drops when the route changes, the app locks, or the account sleeps.",
+    id: "Dikte dan panggilan suara sekarang bisa dipakai saat VPN nyala: media panggilan hanya TCP dan UDP diblokir, jadi tidak bisa bocor di luar jalur lewat UDP, dan peredam gema tetap nyala. Media TCP desktop bisa langsung dan server media bisa melihat IP aslimu; di Android media lewat tunnel saat VPN nyala — DWYOR. Saklar blokir penuh ada di Privasi di kedua platform, dan panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
   },
   announcementNoFreezeTitle: { en: "No freeze when rotating accounts", id: "Tidak freeze saat rotasi akun" },
   announcementNoFreezeBody: {
@@ -1648,6 +1648,10 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   bulkSleep: { en: "Sleep shown", id: "Tidurkan tampil" },
   bulkWake: { en: "Wake shown", id: "Bangunkan tampil" },
   bulkSleepDone: { en: "{n} account(s) put to sleep.", id: "{n} akun ditidurkan." },
+  bulkSleepSkippedBusy: {
+    en: "{n} busy account(s) left awake (working / waiting approval).",
+    id: "{n} akun sibuk dibiarkan bangun (lagi kerja / nunggu persetujuan).",
+  },
   bulkWakeDone: { en: "{n} account(s) woken.", id: "{n} akun dibangunkan." },
   bulkFailed: {
     en: "{n} account(s) could not be changed.",

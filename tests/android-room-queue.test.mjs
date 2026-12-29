@@ -100,7 +100,8 @@ const scriptMatch = iso.match(/return """\n([\s\S]*?)\n"""\.trimIndent\(\)/);
 assert.ok(scriptMatch, "isolation script template found");
 const script = scriptMatch[1]
   .replace("$zone", "'America/New_York'")
-  .replace("$lang", "'en-US'");
+  .replace("$lang", "'en-US'")
+  .replace("$voiceAllowed", "false");
 const probe = `
 ${script}
 const d = new Date("2026-01-15T00:00:00Z"); // NY: Jan 14 19:00 EST

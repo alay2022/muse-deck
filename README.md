@@ -103,10 +103,9 @@ proof). Installing over an older version keeps your accounts.
   call work with the VPN on: call media is TCP-only
   and UDP is blocked so it cannot leak around the route over
   UDP, with echo cancellation kept on; a full-block toggle lives
-  in Privacy. On Windows the TCP media follows the route policy;
-  on macOS/Linux/Android it may exit direct or via the tunnel
-  depending on the route, and the media server sees that IP
-  (DWYOR). Honest limit: an embedded frame on macOS/Linux that
+  in Privacy. Desktop TCP media may exit direct and the media
+  server sees your real IP (DWYOR); on Android media rides the
+  full tunnel when the VPN is on. Honest limit: an embedded frame on macOS/Linux that
   does not receive the isolation script keeps native WebRTC, so
   TCP-only/full-block is not a hard guarantee inside such
   frames. Microphone/camera ask first, per account.

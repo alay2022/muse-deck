@@ -47,7 +47,15 @@
 // This exact text is embedded by desktop isolation.rs and Android
 // Isolation.kt; tests/voice-call.test.mjs asserts both copies are
 // identical and executes them against fakes.
-function installVoiceTcp(isBlocked, gumGate) {
+function installVoiceTcp(isBlocked, gumGate, allowUdp) {
+  // allowUdp(): true only where UDP already rides the tunnel
+  // (Android full-tunnel VPN / explicit Direct). Then media
+  // behaves like a normal browser except host candidates are
+  // stripped (LAN IP must not reach the server); srflx shows
+  // the tunnel exit. Desktop stays TCP-only.
+  function udpAllowed() {
+    try { return !!(allowUdp && allowUdp()); } catch (e) { return false; }
+  }
   var OrigRTC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
   var OrigDesc = window.RTCSessionDescription;
   var live = new Set();
@@ -80,6 +88,15 @@ function installVoiceTcp(isBlocked, gumGate) {
   function isTcpCandidate(candidate) {
     return candidateTransport(candidate) === 'tcp';
   }
+  function candidateType(candidate) {
+    var parts = String(candidate || '').trim().split(/\s+/);
+    var at = parts.indexOf('typ');
+    return at >= 0 ? (parts[at + 1] || '').toLowerCase() : '';
+  }
+  function candidateAllowed(candidate) {
+    if (udpAllowed()) return candidateType(candidate) !== 'host';
+    return isTcpCandidate(candidate);
+  }
   function stripSdp(sdp) {
     if (typeof sdp !== 'string') return sdp;
     return sdp
@@ -87,7 +104,7 @@ function installVoiceTcp(isBlocked, gumGate) {
       .filter(function (line) {
         var trimmed = line.trim();
         if (trimmed.indexOf('a=candidate:') !== 0) return true;
-        return isTcpCandidate(trimmed.slice(2));
+        return candidateAllowed(trimmed.slice(2));
       })
       .join('\r\n');
   }
@@ -124,6 +141,7 @@ function installVoiceTcp(isBlocked, gumGate) {
     return params.length ? base + '?' + params.join('&') : base;
   }
   function mungeConfig(config) {
+    if (udpAllowed()) return config;
     if (!config || typeof config !== 'object') return config;
     var clean = {};
     Object.keys(config).forEach(function (key) { clean[key] = config[key]; });
@@ -153,6 +171,7 @@ function installVoiceTcp(isBlocked, gumGate) {
   }
 
   function filterStats(report) {
+    if (udpAllowed()) return report;
     if (!report || typeof report.forEach !== 'function') return report;
     var udpIds = new Set();
     report.forEach(function (stat) {
@@ -298,7 +317,7 @@ function installVoiceTcp(isBlocked, gumGate) {
       if (blocked) return blocked;
       var text = candidate && candidate.candidate;
       // Null/empty candidate is the end-of-candidates signal.
-      if (text && !isTcpCandidate(text)) {
+      if (text && !candidateAllowed(text)) {
         var success = arguments[1];
         if (typeof success === 'function') {
           setTimeout(function () { success(); }, 0);

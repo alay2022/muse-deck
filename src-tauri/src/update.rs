@@ -145,6 +145,7 @@ pub fn pick_asset<'a>(
         ("macos", "aarch64") => &["aarch64.dmg"],
         ("macos", _) => &["x64.dmg"],
         ("linux", "x86_64") => &["amd64.AppImage", "amd64.deb"],
+        ("linux", "aarch64") => &["aarch64.AppImage", "arm64.AppImage", "arm64.deb"],
         _ => return None,
     };
     for suffix in want {

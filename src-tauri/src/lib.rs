@@ -77,8 +77,14 @@ const STATUS_STRIP_HEIGHT: f64 = 22.0;
 /// language setting therefore needs an app restart to update the
 /// header (the JS-visible language updates immediately).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+// No --webrtc-ip-handling-policy: disable_non_proxied_udp (Mode 4)
+// suppresses TCP host candidates too, leaving voice calls with
+// zero candidates unless the page offers TURN-TCP. The page
+// wrapper strips every UDP candidate/STUN before native sees
+// them, so UDP never leaves; TCP media may go direct (DWYOR,
+// stated in the UI copy).
 const WINDOWS_BROWSER_ARGS_BASE: &str =
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-quic --webrtc-ip-handling-policy=disable_non_proxied_udp";
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-quic";
 
 /// wry drops `proxy_url()` on Windows once additional browser args
 /// are set (issue #3: account pages bypassed the VPN while the app
@@ -3747,7 +3753,9 @@ fn clear_page_caches(app: &AppHandle) {
     }
 }
 
-/// Clean up: sleep every non-active awake account (closing its
+/// Clean up: sleep every non-active awake account that is not
+/// working / waiting approval / stuck (room standby agents keep
+/// their turn), closing its
 /// webview frees the renderer), clear page caches, and report the
 /// process-tree RSS before/after honestly. The active account and
 /// every login session stay exactly as they were.
@@ -3758,9 +3766,30 @@ async fn clean_up(app: AppHandle) -> Result<CleanupReport, String> {
         let state = app.state::<AppState>();
         let mut store = state.store.lock().unwrap();
         let active = store.state.active_account_id.clone();
+        let busy: std::collections::HashSet<String> = {
+            let radar = state.agent_radar.lock().unwrap();
+            let now = now_secs();
+            store
+                .state
+                .accounts
+                .iter()
+                .filter(|a| {
+                    matches!(
+                        radar.view(&a.id, now).0,
+                        radar::AgentStatus::Working
+                            | radar::AgentStatus::WaitingApproval
+                            | radar::AgentStatus::Stuck
+                    )
+                })
+                .map(|a| a.id.clone())
+                .collect()
+        };
         let mut slept = Vec::new();
         for account in store.state.accounts.iter_mut() {
-            if !account.sleeping && Some(&account.id) != active.as_ref() {
+            if !account.sleeping
+                && Some(&account.id) != active.as_ref()
+                && !busy.contains(&account.id)
+            {
                 account.sleeping = true;
                 slept.push(account.id.clone());
             }

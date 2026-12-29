@@ -313,6 +313,14 @@ impl Tracker {
 /// home) run the script at all; Rust re-checks the host anyway.
 pub fn init_script() -> &'static str {
     r#"(function () {
+  // Top frame + https only: on Windows init scripts run in
+  // every subframe, and a Muse Space (same-origin host frame +
+  // blob: document) must never be navigated by our signals or
+  // scanned as the account page.
+  if (window.top !== window.self) return;
+  if (location.protocol !== 'https:' &&
+      location.hostname !== '127.0.0.1' &&
+      location.hostname !== 'localhost') return;
   var host = location.hostname.toLowerCase();
   var onMuse = host === 'muse.ai' || host.endsWith('.muse.ai');
   var onLoopback = host === '127.0.0.1' || host === 'localhost';

@@ -158,15 +158,15 @@ data class AutoApproveConfig(
     fun sanitized(forceOff: Boolean = false): AutoApproveConfig = copy(
         enabled = when {
             forceOff -> false
-            !allDefaultMigrated && !enabled -> true
+            !allDefaultMigrated && !enabled && !warned -> true
             else -> enabled
         },
         approveAll = when {
             forceOff -> true
-            !allDefaultMigrated && !enabled -> true
+            !allDefaultMigrated && !enabled && !warned -> true
             else -> approveAll
         },
-        smart = if (forceOff || (!allDefaultMigrated && !enabled)) {
+        smart = if (forceOff || (!allDefaultMigrated && !enabled && !warned)) {
             false
         } else {
             smart
@@ -733,6 +733,22 @@ private val PAGE_CORE = """
     return hex(h1) + hex(h2);
   }
 
+  // Per-element instance id: two identical cards alive at
+  // once (agent asks the same thing twice in a room) must not
+  // share one fingerprint, or the second stalls forever
+  // behind the first card's clicked state. The id lives on
+  // the container element, so scan and click re-find agree.
+  var instanceSeq = Math.floor(Math.random() * 1000000);
+  function instanceId(el) {
+    try {
+      if (!el.__museDeckAaInstance) {
+        instanceSeq++;
+        el.__museDeckAaInstance = instanceSeq;
+      }
+      return el.__museDeckAaInstance;
+    } catch (e) { return 0; }
+  }
+
   function siteIn(text) {
     var lower = text.toLowerCase();
     var re = /([a-z0-9-]+(?:\.[a-z0-9-]+)+)/g;
@@ -824,18 +840,34 @@ private val PAGE_CORE = """
   }
 
   function findCardsInner() {
-    var buttons = document.querySelectorAll('button, [role="button"]');
+    var allButtons = document.querySelectorAll('button, [role="button"]');
     var cards = [];
-    // The 600-button scan cap, as a set: a marked root is
-    // processed once (below), and its best Allow must still be
-    // one the capped main loop would have reached.
-    var capped = null;
-    if (typeof Set === 'function') {
-      capped = new Set();
-      for (var c = 0; c < buttons.length && c < 600; c++) {
-        capped.add(buttons[c]);
-      }
+    // Scan window: approval cards sit at the END of a long
+    // standby transcript, so the 600-button cap takes the
+    // last 600, not the first. Marked roots are always
+    // included wherever they sit (connector cards are the
+    // real ones), capped at 20 roots.
+    var buttons = [];
+    var seenBtn = (typeof Set === 'function') ? new Set() : null;
+    function pushBtn(b) {
+      if (!b) return;
+      if (seenBtn) { if (seenBtn.has(b)) return; seenBtn.add(b); }
+      else if (buttons.indexOf(b) >= 0) return;
+      buttons.push(b);
     }
+    try {
+      var roots = allButtons.length > 600
+        ? document.querySelectorAll(MARKER) : [];
+      for (var r = 0; r < roots.length && r < 20; r++) {
+        var rb = buttonsIn(roots[r]);
+        for (var q = 0; q < rb.length; q++) pushBtn(rb[q]);
+      }
+    } catch (e) {}
+    var startAt = Math.max(0, allButtons.length - 600);
+    for (var c = startAt; c < allButtons.length; c++) {
+      pushBtn(allButtons[c]);
+    }
+    var capped = seenBtn;
     var doneRoots = (typeof Set === 'function') ? new Set() : null;
     var doneRootList = [];
     function rootDone(root) {
@@ -846,7 +878,7 @@ private val PAGE_CORE = """
       if (doneRoots) doneRoots.add(root);
       else doneRootList.push(root);
     }
-    for (var i = 0; i < buttons.length && i < 600; i++) {
+    for (var i = 0; i < buttons.length; i++) {
       var allowBtn = buttons[i];
       // Cheap checks first: no layout/style/text reads for a
       // disabled button, a button in an already-processed
@@ -897,6 +929,10 @@ private val PAGE_CORE = """
           if (denyBtns[e] !== bestBtn) rootDenies++;
         }
         if (!bestBtn || rootDenies < 1) continue;
+        var rootDisabled = 0;
+        for (var dd = 0; dd < rootButtons.length; dd++) {
+          if (rootButtons[dd] && rootButtons[dd].disabled) rootDisabled++;
+        }
         var rootText = textOf(markedRoot);
         if (rootText.length < 10 || rootText.length > 4000) continue;
         cards.push({
@@ -904,9 +940,9 @@ private val PAGE_CORE = """
           allowBtn: bestBtn,
           rank: bestRank,
           text: rootText,
-          fingerprint: fingerprint(rootText + '|' + rootButtons.length + '|' + rootDenies)
+          fingerprint: fingerprint(rootText + '|' + rootButtons.length + '|' + rootDenies + '|' + rootDisabled) + '-' + instanceId(markedRoot)
         });
-        if (cards.length >= 5) break;
+        if (cards.length >= 10) break;
         continue;
       }
       var node = allowBtn.parentElement;
@@ -953,14 +989,14 @@ private val PAGE_CORE = """
         allowBtn: allowBtn,
         rank: rank,
         text: cardText,
-        fingerprint: fingerprint(cardText + '|' + (containerButtons ? containerButtons.length : 0))
+        fingerprint: fingerprint(cardText + '|' + (containerButtons ? containerButtons.length : 0)) + '-' + instanceId(container)
       };
       if (existing >= 0) {
         if (rank < cards[existing].rank) cards[existing] = entry;
         continue;
       }
       cards.push(entry);
-      if (cards.length >= 5) break;
+      if (cards.length >= 10) break;
     }
     return cards;
   }
@@ -983,6 +1019,8 @@ private val BRIDGE_SEND = """
  */
 fun autoApproveInitScript(enabledSeed: Boolean): String = """
 (function () {
+  if (window.top !== window.self) return;
+  if (location.protocol !== 'https:') return;
   var host = location.hostname.toLowerCase();
   if (!(host === 'muse.ai' || host.endsWith('.muse.ai'))) return;
   var seed = $enabledSeed;

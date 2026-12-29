@@ -280,9 +280,9 @@ ok(`i18n EN/ID complete for ${approveKeys.length} auto-approve keys`);
   assert.ok(!mainActivity.includes("json.length > 4096"), "old bridge cap gone");
   // (3) Migration marker everywhere it must persist.
   assert.match(rust, /pub all_default_migrated: bool/);
-  assert.match(rust, /!self\.all_default_migrated && !self\.enabled/);
+  assert.match(rust, /!self\.all_default_migrated && !self\.enabled && !self\.warned/);
   assert.match(kotlin, /val allDefaultMigrated: Boolean = true/);
-  assert.match(kotlin, /!allDefaultMigrated && !enabled/);
+  assert.match(kotlin, /!allDefaultMigrated && !enabled && !warned/);
   assert.match(androidStore, /"autoApproveAllDefaultMigrated"/);
   assert.match(backup, /sanitized\(true\)/);
   // (4) Android report path checks approved expiry (desktop

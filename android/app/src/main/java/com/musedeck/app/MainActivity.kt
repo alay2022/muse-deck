@@ -409,6 +409,7 @@ class MainActivity : AppCompatActivity() {
     // sendiri (parameter share), bukan bendera global: download lain
     // yang selesai duluan tidak boleh ikut ter-share.
     @Volatile private var lastProgressNotifyMs = 0L
+    @Volatile private var lastDownloadMenuMs = 0L
     private val downloadNameHandlers =
         mutableMapOf<WebView, ScriptHandler>()
     private var testNoHome = false
@@ -2488,8 +2489,10 @@ class MainActivity : AppCompatActivity() {
             textSize = 17f
             setTextColor(ink)
             background = roundedBg(Color.TRANSPARENT, 12)
-            minWidth = dp(44)
-            minimumWidth = dp(44)
+            // 40dp: 7 header buttons + avatar must fit a 360dp
+            // phone with the account label still readable.
+            minWidth = dp(40)
+            minimumWidth = dp(40)
             minHeight = dp(44)
             setPadding(dp(2), dp(2), dp(2), dp(2))
             contentDescription = desc
@@ -17540,7 +17543,7 @@ class MainActivity : AppCompatActivity() {
     private fun currentVoiceAllowed(): Boolean = voiceCallAllowed(
         status = vpnState.status,
         vpnDesiredOn = store.vpnDesiredOn,
-        ipProven = ipChangeProven(lastDirectIp, vpnState.ipNow),
+        ipProven = ipChangeProven(lastDirectIp ?: vpnState.ipBefore, vpnState.ipNow),
         blockVoiceCall = store.isolation.blockVoiceCall
     )
 
@@ -17626,7 +17629,11 @@ class MainActivity : AppCompatActivity() {
         // akun lain yang sudah terbuka tidak boleh tetap melaporkan
         // timezone profil sebelumnya (bug desktop v0.3.6). Script
         // yang sama tidak di-reload (draft ketikan tidak dibuang).
-        if (reload && !vpnState.blocked) {
+        // Latch lepas hanya lewat reload: flip blocked->allowed
+        // wajib reload halaman stale walau pemanggil tidak minta,
+        // kalau tidak panggilan tetap blocked sampai reload manual.
+        val unblockedFlip = wasAllowed == false && allowed
+        if ((reload || unblockedFlip) && !vpnState.blocked) {
             for (web in stale) if (web.url != null) web.reload()
         }
     }
@@ -20080,11 +20087,18 @@ class MainActivity : AppCompatActivity() {
             // expiring temp files, never the download folder, and
             // cannot starve another account's staging.
             synchronized(blobClaimLock) {
-                val stagedCount = pendingBlobDownloads.values.count {
+                val mine = pendingBlobDownloads.values.filter {
                     it.staged && !it.claimed &&
                         it.accountId == accountId
                 }
-                if (stagedCount >= 4) return false
+                // Aggregate byte cap too: 4 x 1 GiB declarations
+                // must not fill the disk from a hostile page.
+                val stagedBytes = mine.sumOf {
+                    maxOf(it.expectedSize, it.totalBytes)
+                }
+                if (mine.size >= 4 ||
+                    stagedBytes + size > 256L * 1024 * 1024
+                ) return false
             }
             val temp = File(
                 cacheDir,
@@ -20104,11 +20118,14 @@ class MainActivity : AppCompatActivity() {
                 return false
             }
             val rejected = synchronized(blobClaimLock) {
-                val stagedCount = pendingBlobDownloads.values.count {
+                val mine = pendingBlobDownloads.values.filter {
                     it.staged && !it.claimed &&
                         it.accountId == accountId
                 }
-                stagedCount >= 4 ||
+                mine.size >= 4 ||
+                    mine.sumOf {
+                        maxOf(it.expectedSize, it.totalBytes)
+                    } + size > 256L * 1024 * 1024 ||
                     pendingBlobDownloads.putIfAbsent(id, pending) != null
             }
             if (rejected) {
@@ -20144,6 +20161,12 @@ class MainActivity : AppCompatActivity() {
          *  same Save/Share menu as a long-pressed anchor. */
         @JavascriptInterface
         fun menu(url: String, fileName: String) {
+            // Rate-limit: a page calling this bridge directly
+            // must not stack dialogs.
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastDownloadMenuMs < 2000) return
+            lastDownloadMenuMs = nowMs
+            if (isFinishing || isDestroyed) return
             if (url.length > 4096) return
             if (!url.startsWith("blob:") && !url.startsWith("data:") &&
                 !url.startsWith("http://") && !url.startsWith("https://")
@@ -25240,7 +25263,8 @@ class MainActivity : AppCompatActivity() {
             "appleid.apple.com",
             "login.microsoftonline.com",
             "meta.com",
-            "instagram.com"
+            "instagram.com",
+            "metaaiusercontent.com"
         )
     }
 }

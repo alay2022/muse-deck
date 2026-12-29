@@ -2292,12 +2292,25 @@ async function runBulkSleeping(
 
 async function bulkSetSleeping(sleeping: boolean) {
   if (bulkBusy || !snapshot) return;
-  const targets = filteredAccounts(snapshot).filter(
+  let targets = filteredAccounts(snapshot).filter(
     (account) => account.sleeping !== sleeping,
   );
+  if (sleeping) {
+    // Never bulk-sleep an agent that is working or waiting on
+    // approval (room standby): that kills its turn silently.
+    const busy = targets.filter((account) => {
+      const kind = agentStatusFor(snapshot!, account)?.kind;
+      return kind === "working" || kind === "waiting-approval" ||
+        kind === "stuck";
+    });
+    if (busy.length > 0) {
+      targets = targets.filter((a) => !busy.includes(a));
+      toast(t("bulkSleepSkippedBusy", { n: busy.length }));
+    }
+  }
   if (targets.length === 0) return;
   // Waking many accounts at once loads many pages into RAM; make
-  // that a deliberate choice. Sleeping is always safe to bulk-do.
+  // that a deliberate choice.
   if (!sleeping && targets.length > 5) {
     showModal({
       title: t("bulkWakeConfirmTitle", { n: targets.length }),

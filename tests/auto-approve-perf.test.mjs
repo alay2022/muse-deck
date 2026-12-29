@@ -205,22 +205,34 @@ function runFinder(body) {
       [btn("Allow"), btn("Deny", attrs)], marked));
     assert.equal(runFinder(body).cards.length, 0, JSON.stringify(attrs));
   }
-  // Best Allow beyond the 600 cap must not be picked: trigger
-  // Allow inside the cap, Allow once after 650 filler buttons
-  // inside the same root would exceed the 32 root cap, so put
-  // the root after 599 transcript-external fillers instead:
-  // root Allow is button #600 (index 599, in cap), Allow once
-  // is #601 (out of cap) -> plain Allow wins, as before.
+  // Marked root after 599 fillers: marked roots are always
+  // scanned (approval cards sit at the end of long standby
+  // transcripts), so the narrowest Allow once wins even
+  // beyond the 600-button window.
   body = new El("body");
   for (let i = 0; i < 599; i++) body.add(btn("Copy"));
   const cappedAllow = btn("Allow");
+  const onceBtn = btn("Allow once");
   body.add(card("Allow Muse to open example.com?",
-    [cappedAllow, btn("Allow once"), btn("Deny")], marked));
+    [cappedAllow, onceBtn, btn("Deny")], marked));
   found = runFinder(body).cards;
   assert.equal(found.length, 1);
-  assert.equal(found[0].allowBtn, cappedAllow);
-  assert.equal(found[0].rank, 1);
-  ok("invisible/disabled/aria/opacity never win or pair; 600 cap binds");
+  assert.equal(found[0].allowBtn, onceBtn);
+  assert.equal(found[0].rank, 0);
+  // Card after 700 transcript buttons still found (window
+  // takes the last 600, marked roots always included).
+  body = new El("body");
+  const log2 = body.add(new El("div", "", { role: "log" }));
+  for (let i = 0; i < 175; i++) {
+    const m = log2.add(new El("div", `msg ${i}`));
+    for (const t of ["Copy", "Retry", "Share", "Edit"]) m.add(btn(t));
+  }
+  const lateSend = btn("Send");
+  log2.add(card("Send email via Gmail?", [lateSend, btn("Don't send")], marked));
+  found = runFinder(body).cards;
+  assert.equal(found.length, 1);
+  assert.equal(found[0].allowBtn, lateSend);
+  ok("invisible/disabled/aria/opacity never win or pair; marked root beyond cap wins");
 }
 
 // 4. Memo is per-scan only: a label/visibility change between

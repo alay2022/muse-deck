@@ -28,6 +28,7 @@ const IN_APP_HOSTS: &[&str] = &[
     "login.microsoftonline.com",
     "meta.com",
     "instagram.com",
+    "metaaiusercontent.com",
 ];
 
 pub fn is_in_app_host(host: &str) -> bool {
@@ -185,11 +186,16 @@ fn percent_decode(input: &str) -> Option<String> {
 /// behaviour, including auth popups.
 pub fn init_script() -> &'static str {
     r#"(function () {
+  // Top frame + https only: on Windows init scripts run in
+  // every subframe, and a Muse Space (same-origin host frame +
+  // blob: document) must never be navigated by our signals or
+  // scanned as the account page.
+  if (window.top !== window.self) return;
   if (window.__museDeckExternalLinks) return;
   window.__museDeckExternalLinks = true;
   var IN_APP = ['muse.ai','accounts.google.com','facebook.com',
     'appleid.apple.com','login.microsoftonline.com','meta.com',
-    'instagram.com'];
+    'instagram.com','metaaiusercontent.com'];
   function isExternal(raw) {
     try {
       var u = new URL(raw, location.href);

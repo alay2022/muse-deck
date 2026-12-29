@@ -1128,7 +1128,6 @@ mod tests {
     }
 }
 
-
 /// Eval script the monitor loop uses to poke the radar scan
 /// from native code (see `__museDeckRadarPoke` above).
 pub fn poke_script() -> &'static str {

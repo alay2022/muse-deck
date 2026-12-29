@@ -329,8 +329,7 @@ struct AppState {
     /// one click per card content until the entry expires, so
     /// a recreated identical card is not double-clicked and
     /// the next identical item is eventually clickable.
-    auto_approve_clicked:
-        Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,
+    auto_approve_clicked: Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,
     /// Clicks Rust approved and is waiting for the page to
     /// confirm; only a confirmed click enters the log. Entries
     /// expire so a stale confirmation cannot log a phantom.
@@ -962,11 +961,7 @@ fn clear_auto_approve_state(app: &AppHandle) {
 /// Is this card content inside its clicked-expiry window?
 /// Expired entries are dropped so the next identical item
 /// decides afresh.
-fn auto_approve_clicked_fresh(
-    app: &AppHandle,
-    account_id: &str,
-    fingerprint: &str,
-) -> bool {
+fn auto_approve_clicked_fresh(app: &AppHandle, account_id: &str, fingerprint: &str) -> bool {
     let state = app.state::<AppState>();
     let mut clicked = state.auto_approve_clicked.lock().unwrap();
     let key = (
@@ -1789,9 +1784,7 @@ fn handle_permission_request(
     // both.
     {
         let state = app.state::<AppState>();
-        if *state.locked.lock().unwrap()
-            || !state.machine.lock().unwrap().traffic_allowed()
-        {
+        if *state.locked.lock().unwrap() || !state.machine.lock().unwrap().traffic_allowed() {
             return PermissionResponse::Deny;
         }
         if media_kind == "microphone" {
@@ -1896,11 +1889,9 @@ fn handle_download_event(
                 .file_name()
                 .and_then(|name| name.to_str())
                 .map(str::to_string);
-            if let Some(existing) = download::recent_destination(
-                url.as_str(),
-                account_id,
-                suggested_name.as_deref(),
-            ) {
+            if let Some(existing) =
+                download::recent_destination(url.as_str(), account_id, suggested_name.as_deref())
+            {
                 *destination = existing;
                 return true;
             }
@@ -1936,8 +1927,7 @@ fn handle_download_event(
             // The default Downloads folder may have been deleted;
             // the engine will not recreate it for us.
             let _ = std::fs::create_dir_all(&dir);
-            *destination =
-                download::destination(&dir, &url, suggested_name.as_deref());
+            *destination = download::destination(&dir, &url, suggested_name.as_deref());
             download::note_requested(
                 url.as_str(),
                 account_id,
@@ -2791,9 +2781,7 @@ fn keep_alive_poke_due(
     // visible window, so their timers throttle the same way;
     // the active account only needs the poke while the whole
     // window is hidden/minimized.
-    (!window_visible || window_minimized || !is_active_account)
-        && !locked
-        && traffic_allowed
+    (!window_visible || window_minimized || !is_active_account) && !locked && traffic_allowed
 }
 
 /// Accounts the keep-alive poke may wake: awake and with
@@ -8123,9 +8111,7 @@ fn lock_app(app: &AppHandle) {
         };
         for label in labels {
             if let Some(webview) = app.get_webview(&label) {
-                let _ = webview.eval(autoapprove::bump_generation_script(
-                    test_home_active(),
-                ));
+                let _ = webview.eval(autoapprove::bump_generation_script(test_home_active()));
             }
         }
     }

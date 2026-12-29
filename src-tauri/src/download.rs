@@ -106,11 +106,7 @@ fn requested() -> &'static std::sync::Mutex<Vec<RequestedDownload>> {
 /// account+URL+suggested name (duplicate handler invocation), if
 /// any. A different account or name is a distinct request even
 /// for the same URL and must reserve its own destination.
-pub fn recent_destination(
-    url: &str,
-    account: Option<&str>,
-    name: Option<&str>,
-) -> Option<PathBuf> {
+pub fn recent_destination(url: &str, account: Option<&str>, name: Option<&str>) -> Option<PathBuf> {
     let guard = requested().lock().unwrap();
     guard
         .iter()
@@ -124,12 +120,7 @@ pub fn recent_destination(
         .map(|r| r.destination.clone())
 }
 
-pub fn note_requested(
-    url: &str,
-    account: Option<&str>,
-    name: Option<&str>,
-    destination: &Path,
-) {
+pub fn note_requested(url: &str, account: Option<&str>, name: Option<&str>, destination: &Path) {
     let mut guard = requested().lock().unwrap();
     // Prune records whose Finished never arrived (webview closed
     // mid-download) so names are not burned for the process life.
@@ -141,9 +132,9 @@ pub fn note_requested(
             || std::fs::metadata(&r.destination)
                 .and_then(|m| m.modified())
                 .is_ok_and(|mtime| {
-                    mtime.elapsed().is_ok_and(|age| {
-                        age < std::time::Duration::from_secs(600)
-                    })
+                    mtime
+                        .elapsed()
+                        .is_ok_and(|age| age < std::time::Duration::from_secs(600))
                 })
     });
     guard.push(RequestedDownload {
@@ -411,15 +402,11 @@ fn looks_descriptive(stem: &str) -> bool {
     if !current.is_empty() {
         words.push(current);
     }
-    if words.len() >= 3
-        && words.iter().filter(|word| vowel_balanced(word)).count() >= 2
-    {
+    if words.len() >= 3 && words.iter().filter(|word| vowel_balanced(word)).count() >= 2 {
         return true;
     }
     // One readable run, digits only as a trailing counter.
-    let alpha_end = stem
-        .trim_end_matches(|c: char| c.is_ascii_digit())
-        .len();
+    let alpha_end = stem.trim_end_matches(|c: char| c.is_ascii_digit()).len();
     alpha_end >= 12
         && stem[..alpha_end].chars().all(|c| c.is_ascii_alphabetic())
         && vowel_balanced(&stem[..alpha_end])

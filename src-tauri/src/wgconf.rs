@@ -406,7 +406,9 @@ fn usable_resolver(ip: IpAddr) -> bool {
                 && !v6.is_unspecified()
                 && !v6.is_unicast_link_local()
                 && !v6.is_multicast()
-                && v6.to_ipv4_mapped().is_none_or(|v4| usable_resolver(IpAddr::V4(v4)))
+                && v6
+                    .to_ipv4_mapped()
+                    .is_none_or(|v4| usable_resolver(IpAddr::V4(v4)))
                 && !(v6.segments()[0] == 0x2001 && v6.segments()[1] == 0x0db8)
         }
     }
@@ -683,8 +685,10 @@ mod tests {
         }
         // Family mismatch the other way: v4 resolver on a
         // v6-only interface gets the v6 fallback.
-        let v6_only = dual("10.2.0.1")
-            .replace("Address = 10.64.0.2/32, fd00::2/128", "Address = fd00::2/128");
+        let v6_only = dual("10.2.0.1").replace(
+            "Address = 10.64.0.2/32, fd00::2/128",
+            "Address = fd00::2/128",
+        );
         let parsed = parse_wireguard_conf(&v6_only).unwrap();
         let out = build_wireproxy_conf(&parsed, 25344).unwrap();
         assert!(out.contains("DNS = 2606:4700:4700::1111\n"), "{out}");

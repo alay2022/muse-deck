@@ -29,6 +29,68 @@ object ExternalLinks {
         "metaaiusercontent.com"
     )
 
+    /**
+     * Dokumen Space Muse adalah iframe blob: di dalam
+     * muse.ai (origin opak, sandbox); about:blank/srcdoc dan
+     * data: adalah dokumen awal/tertanam halaman. Membatalkan
+     * navigasi subframe ini membuat Space gagal dimuat.
+     *
+     * Ketat: hanya SUBFRAME yang boleh — tidak pernah frame
+     * utama, tidak pernah popup. blob: hanya bila origin
+     * dalamnya muse.ai/subdomainnya atau
+     * metaaiusercontent.com/subdomainnya (domain Space
+     * terbit); about: hanya blank/srcdoc; data: hanya
+     * subframe. Semua bentuk lain ditolak di tempat (tidak
+     * dilempar ke browser sistem).
+     *
+     * Catatan paritas desktop: extlink.rs (navigation_outcome)
+     * mengizinkan about:/data:/blob: di frame mana pun karena
+     * callback desktop tidak membedakan frame; Android punya
+     * isForMainFrame, jadi Android sengaja lebih ketat.
+     */
+    fun allowInAppDocument(
+        rawUrl: String?,
+        isMainFrame: Boolean,
+        isPopup: Boolean
+    ): Boolean {
+        if (rawUrl.isNullOrEmpty() || isMainFrame || isPopup) {
+            return false
+        }
+        val scheme = rawUrl.substringBefore(':', "")
+            .lowercase()
+        val rest = rawUrl.substringAfter(':', "")
+        return when (scheme) {
+            "blob" -> {
+                // blob:https://muse.ai/<uuid> — origin dalam
+                // harus https muse.ai / metaaiusercontent.
+                val inner = try {
+                    URI(rest)
+                } catch (e: Exception) {
+                    return false
+                }
+                if (inner.scheme?.lowercase() != "https") {
+                    return false
+                }
+                val host = inner.host?.lowercase()
+                    ?.trimEnd('.') ?: return false
+                host == "muse.ai" || host.endsWith(".muse.ai") ||
+                    host == "metaaiusercontent.com" ||
+                    host.endsWith(".metaaiusercontent.com")
+            }
+            "about" -> {
+                val target = rest.substringBefore('#')
+                    .substringBefore('?').lowercase()
+                target == "blank" || target == "srcdoc"
+            }
+            "data" -> rest.isNotEmpty()
+            else -> false
+        }
+    }
+
+    /** Skema dokumen tertanam yang ditolak di luar subframe. */
+    fun isEmbeddedDocumentScheme(scheme: String?): Boolean =
+        scheme?.lowercase() in setOf("about", "data", "blob")
+
     fun isInAppHost(host: String?): Boolean {
         if (host == null) return false
         // "muse.ai." (titik akar FQDN) adalah host yang sama; tanpa

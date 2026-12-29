@@ -958,6 +958,11 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "Add as many Muse accounts as you like. Each keeps its own separate login — click to switch; switching never changes your IP. Search, filter, sort and pin favourites to the top, sleep idle accounts to save RAM, and use the … button for the full account sheet.",
     id: "Tambah akun Muse sebanyak yang kamu mau. Tiap akun login-nya terpisah — klik untuk berpindah; berpindah tidak mengubah IP-mu. Cari, saring, urutkan, pin favorit ke atas, tidurkan akun yang idle untuk hemat RAM, dan pakai tombol … untuk lembar akun penuh.",
   },
+  tourSessionTitle: { en: "Move a session with a file", id: "Pindahkan sesi pakai file" },
+  tourSessionBody: {
+    en: "Open an account's menu (\u2026) > Cookie to export or import its session as one password-encrypted file — handy for signing the same account in on another device without typing credentials again. The file plus its password is a sign-in key: never share them, and a forgotten password cannot be recovered.",
+    id: "Buka menu akun (\u2026) > Cookie untuk mengekspor atau mengimpor sesinya sebagai satu file terenkripsi password — berguna untuk memasukkan akun yang sama di perangkat lain tanpa mengetik kredensial lagi. File plus password-nya adalah kunci masuk: jangan pernah dibagikan, dan password yang lupa tidak bisa dipulihkan.",
+  },
   tourImportTitle: { en: "Import a VPN profile", id: "Impor profil VPN" },
   tourImportBody: {
     en: "Download a WireGuard .conf file from your VPN provider (Windscribe, Proton free, Surfshark and more — tap “How to get a .conf” for steps), then import it here. It is stored encrypted on this device only.",
@@ -1238,6 +1243,66 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "Stored cookie deleted from this device and this account.",
     id: "Cookie tersimpan dihapus dari perangkat ini dan akun ini.",
   },
+  cookieExportSession: { en: "Export session file", id: "Ekspor file sesi" },
+  cookieImportSession: { en: "Import session file", id: "Impor file sesi" },
+  cookieSessionWarning: {
+    en: "A session file is a sign-in key for this account, locked with a password you choose. Anyone with the file and its password can sign in as you — never share either. If you forget the password there is no recovery: the file cannot be opened.",
+    id: "File sesi adalah kunci masuk akun ini, dikunci password pilihanmu. Siapa pun yang punya file dan password-nya bisa masuk sebagai kamu — jangan pernah membagikan keduanya. Kalau password-nya lupa, tidak ada pemulihan: file-nya tidak bisa dibuka.",
+  },
+  cookieExportSessionTitle: {
+    en: "Export session file for \u201c{name}\u201d",
+    id: "Ekspor file sesi untuk \u201c{name}\u201d",
+  },
+  cookieImportSessionTitle: {
+    en: "Import session file for \u201c{name}\u201d",
+    id: "Impor file sesi untuk \u201c{name}\u201d",
+  },
+  cookieExportSessionBody: {
+    en: "This saves this account's current Muse session into one encrypted file, so you can import it on another device or account without signing in again. Choose a password of at least 12 characters — you will need it to import, and it cannot be recovered if forgotten. Never share the file or the password: together they are a sign-in key.",
+    id: "Ini menyimpan sesi Muse akun ini saat ini ke satu file terenkripsi, supaya bisa kamu impor di perangkat atau akun lain tanpa masuk lagi. Pilih password minimal 12 karakter — password itu dibutuhkan saat impor, dan tidak bisa dipulihkan kalau lupa. Jangan pernah membagikan file atau password-nya: keduanya bersama adalah kunci masuk.",
+  },
+  cookieImportSessionBody: {
+    en: "Choose a session file exported from Muse Deck and type its password. The app then shows which account the file came from and asks before replacing this account's session with it. Only import your own session file — it is a sign-in key, so never accept or share one. A forgotten password cannot be recovered.",
+    id: "Pilih file sesi yang diekspor dari Muse Deck lalu ketik password-nya. Aplikasi lalu menunjukkan file itu berasal dari akun mana dan bertanya sebelum mengganti sesi akun ini dengannya. Impor hanya file sesimu sendiri — file itu kunci masuk, jadi jangan pernah menerima atau membagikannya. Password yang lupa tidak bisa dipulihkan.",
+  },
+  cookieSessionConfirmTitle: {
+    en: "Replace this account's session?",
+    id: "Ganti sesi akun ini?",
+  },
+  cookieSessionConfirmBody: {
+    en: "This file holds the session of “{source}” ({count} cookies). Importing signs “{target}” in with that session and replaces its current stored session; other Muse cookies in this account are cleared. Only continue if this is your own session file — never accept one from someone else.",
+    id: "File ini berisi sesi “{source}” ({count} cookie). Mengimpor akan memasukkan “{target}” dengan sesi itu dan mengganti sesi tersimpannya saat ini; cookie Muse lain di akun ini dibersihkan. Lanjutkan hanya kalau ini file sesimu sendiri — jangan pernah menerima dari orang lain.",
+  },
+  cookieSessionConfirmApply: {
+    en: "Import into this account",
+    id: "Impor ke akun ini",
+  },
+  cookieSessionApplyRetry: {
+    en: "{error} Start the import again from the Cookie menu.",
+    id: "{error} Mulai impor lagi dari menu Cookie.",
+  },
+  cookieSessionPassword: { en: "Session-file password", id: "Password file sesi" },
+  cookieSessionPasswordConfirm: { en: "Repeat the password", id: "Ulangi password-nya" },
+  cookieSessionPasswordShort: {
+    en: "Use at least 12 characters for the session-file password.",
+    id: "Pakai minimal 12 karakter untuk password file sesi.",
+  },
+  cookieSessionPasswordMismatch: {
+    en: "The two passwords do not match. Type them again.",
+    id: "Kedua password tidak sama. Ketik ulang.",
+  },
+  cookieSessionPasswordLong: {
+    en: "That session-file password is too long (at most 1024 characters).",
+    id: "Password file sesi itu terlalu panjang (maksimal 1024 karakter).",
+  },
+  cookieSessionExported: {
+    en: "Encrypted session file saved. Keep it and its password private — never share them.",
+    id: "File sesi terenkripsi tersimpan. Jaga file dan password-nya tetap pribadi — jangan pernah dibagikan.",
+  },
+  cookieSessionImported: {
+    en: "Session imported into this account. The page is reloading if the route allows it.",
+    id: "Sesi diimpor ke akun ini. Halaman dimuat ulang kalau jalurnya mengizinkan.",
+  },
   downloadFolder: { en: "Download folder", id: "Folder unduhan" },
   downloadFolderDefault: {
     en: "System Downloads folder",
@@ -1432,8 +1497,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   whatsNewSkip: { en: "Skip", id: "Lewati" },
   whatsNewTitle: { en: "What's new", id: "Yang baru" },
   whatsNewBody: {
-    en: "Room & broadcast is now its own full page: numbered Supabase setup with Save + Test connection, and the agent stream in one chat box. This short tour also covers weekly tokens and Projects — skip any time, it will not show again.",
-    id: "Room & broadcast sekarang halaman penuh sendiri: setup Supabase bernomor dengan Simpan + Tes koneksi, dan stream agen dalam satu kotak chat. Panduan singkat ini juga membahas token mingguan dan Project — lewati kapan saja, tidak akan tampil lagi.",
+    en: "New: move an account's session between devices with one password-encrypted session file (account menu > Cookie) — never share the file or its password, they are a sign-in key. Room & broadcast is also its own full page now. This short tour covers both, plus weekly tokens and Projects — skip any time, it will not show again.",
+    id: "Baru: pindahkan sesi akun antarperangkat pakai satu file sesi terenkripsi password (menu akun > Cookie) — jangan pernah membagikan file atau password-nya, keduanya kunci masuk. Room & broadcast juga sekarang halaman penuh sendiri. Panduan singkat ini membahas keduanya, plus token mingguan dan Project — lewati kapan saja, tidak akan tampil lagi.",
   },
   whatsNewApproveAllTitle: {
     en: "Auto-approve ALL, on by default (DWYOR)",

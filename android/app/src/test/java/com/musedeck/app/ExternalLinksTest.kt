@@ -84,4 +84,112 @@ class ExternalLinksTest {
         // Ketukan sungguhan di halaman luar tetap membuka tautan.
         assertTrue(ExternalLinks.shouldOpenSignal("evil.example", true))
     }
+
+    @Test
+    fun spaceBlobDocumentSubframeOnly() {
+        // Dokumen Space Muse adalah iframe blob: di dalam
+        // muse.ai; membatalkan navigasi subframe-nya membuat
+        // Space gagal dimuat. Hanya subframe, hanya origin
+        // dalam muse.ai/metaaiusercontent.
+        assertTrue(
+            ExternalLinks.allowInAppDocument(
+                "blob:https://muse.ai/9f2c-space",
+                isMainFrame = false, isPopup = false
+            )
+        )
+        assertTrue(
+            ExternalLinks.allowInAppDocument(
+                "blob:https://www.muse.ai/9f2c",
+                isMainFrame = false, isPopup = false
+            )
+        )
+        assertTrue(
+            ExternalLinks.allowInAppDocument(
+                "blob:https://cf.metaaiusercontent.com/9f2c",
+                isMainFrame = false, isPopup = false
+            )
+        )
+        // Frame utama dan popup selalu ditolak.
+        assertFalse(
+            ExternalLinks.allowInAppDocument(
+                "blob:https://muse.ai/9f2c",
+                isMainFrame = true, isPopup = false
+            )
+        )
+        assertFalse(
+            ExternalLinks.allowInAppDocument(
+                "blob:https://muse.ai/9f2c",
+                isMainFrame = false, isPopup = true
+            )
+        )
+        // Origin dalam asing / opak / bukan https ditolak.
+        for (bad in listOf(
+            "blob:https://evil.example/9f2c",
+            "blob:https://muse.ai.evil.example/9f2c",
+            "blob:null/9f2c",
+            "blob:file:///etc/passwd",
+            "blob:http://muse.ai/9f2c",
+            "blob:",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "intent://scan/#Intent;scheme=zxing;end",
+            "https://muse.ai/chat"
+        )) {
+            assertFalse(
+                bad,
+                ExternalLinks.allowInAppDocument(
+                    bad, isMainFrame = false, isPopup = false
+                )
+            )
+        }
+        // about: hanya blank/srcdoc, hanya subframe.
+        assertTrue(
+            ExternalLinks.allowInAppDocument(
+                "about:blank", isMainFrame = false, isPopup = false
+            )
+        )
+        assertTrue(
+            ExternalLinks.allowInAppDocument(
+                "about:srcdoc", isMainFrame = false, isPopup = false
+            )
+        )
+        assertFalse(
+            ExternalLinks.allowInAppDocument(
+                "about:blank", isMainFrame = true, isPopup = false
+            )
+        )
+        assertFalse(
+            ExternalLinks.allowInAppDocument(
+                "about:config", isMainFrame = false, isPopup = false
+            )
+        )
+        // data: hanya subframe.
+        assertTrue(
+            ExternalLinks.allowInAppDocument(
+                "data:text/html,hi",
+                isMainFrame = false, isPopup = false
+            )
+        )
+        assertFalse(
+            ExternalLinks.allowInAppDocument(
+                "data:text/html,hi",
+                isMainFrame = true, isPopup = false
+            )
+        )
+        assertFalse(
+            ExternalLinks.allowInAppDocument(
+                "data:text/html,hi",
+                isMainFrame = false, isPopup = true
+            )
+        )
+        // Domain Space terbit tetap di dalam aplikasi.
+        assertTrue(
+            ExternalLinks.isInAppHost("cf.metaaiusercontent.com")
+        )
+        assertNull(
+            ExternalLinks.externalTarget(
+                "https://cf.metaaiusercontent.com/space"
+            )
+        )
+    }
 }

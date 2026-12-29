@@ -37,6 +37,31 @@ updating must never be forced through onboarding.
   TOFU: a changed fingerprint blocks; reset is an explicit user
   action. Cookie import accepts muse.ai cookies only, injects into
   that one account, and never auto-re-applies after sign-out/clear.
+  Session files (per-account cookie modal, desktop + Android) move
+  one account's session as a password-encrypted file (PBKDF2-HMAC-
+  SHA256 600k + AES-256-GCM, envelope fields as AAD; format pinned
+  in `src-tauri/src/cookie.rs` — both platforms change together or
+  not at all). Canonical shared limits, stricter side wins: 64
+  cookies, name 128, value 8192 bytes (no whitespace/control/`;`),
+  path 1024, password 12..1024 Unicode scalars, accountName
+  sanitized non-empty (fallback "Account") max 200 scalars,
+  exportedAt in (0, now+7d], file max 256 KiB; export refuses
+  rather than writing a file the other side rejects, and live
+  cookies over the cap error instead of truncating (stored only
+  fills remaining slots). `hostOnly` is an optional payload/stored
+  field; host-only cookies never widen to subdomains. Cookie
+  values stay native: export reads the live webview cookies
+  merged live-first with the stored copy; import is two-phase —
+  preview decrypts natively and parks the cookies under a
+  one-time token (capped, expiring, dropped on lock/delete),
+  the frontend confirms with only source account name + cookie
+  count, then apply clears that account's Muse jar cookies not
+  in the file, injects, and commits the vault only after a
+  successful inject (partial failure rolls back old jar + stored
+  copy). Locked/awake/exists are re-checked under the store lock
+  immediately before write/vault/apply. Reload only while the
+  route allows traffic. The file + password are a sign-in key
+  (never share, forgotten = no recovery) and the UI must say so.
   No per-account quota/credit numbers: there is no stable supported
   source, so session status + last active is the honest ceiling.
 - Never bundle anyone's VPN account/config. Providers that cannot offer

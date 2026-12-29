@@ -381,10 +381,36 @@ struct AppState {
     /// request for the same account (double-click, overlapping
     /// batch) fails as `busy` instead of double-sending.
     auto_invite_busy: Mutex<std::collections::HashSet<String>>,
+    /// Decrypted session files waiting for the user's import
+    /// confirmation, keyed by a one-time token. Cookie values stay
+    /// native: the frontend only ever sees the source account name
+    /// and cookie count. Entries expire quickly, are capped, and
+    /// are dropped when the app locks or the account is deleted.
+    parked_session_imports: Mutex<std::collections::HashMap<String, ParkedSessionImport>>,
     /// Identical Windows browser args for every webview, built once
     /// at startup (includes --accept-lang from isolation settings).
     #[cfg(target_os = "windows")]
     browser_args: String,
+}
+
+/// One decrypted session file parked natively between the import
+/// preview and the user's confirmation (see
+/// `preview_session_import`). Memory only, short-lived.
+struct ParkedSessionImport {
+    account_id: String,
+    cookies: Vec<cookie::StoredCookie>,
+    expires_at: std::time::Instant,
+}
+
+/// What the import confirmation may show: source account name and
+/// cookie count from the file, plus the one-time apply token.
+/// Never cookie names/values.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionImportPreview {
+    token: String,
+    account_name: String,
+    cookie_count: usize,
 }
 
 #[derive(Clone, Serialize)]
@@ -4147,6 +4173,12 @@ async fn delete_account(app: AppHandle, account_id: String) -> Result<Snapshot, 
         let _ = std::fs::remove_dir_all(dir);
     }
     close_auth_popups(&app);
+    // A parked session import for the deleted account dies with it.
+    app.state::<AppState>()
+        .parked_session_imports
+        .lock()
+        .unwrap()
+        .retain(|_, entry| entry.account_id != account_id);
     app.state::<AppState>()
         .agent_radar
         .lock()
@@ -5941,6 +5973,92 @@ fn ensure_account_awake(app: &AppHandle, account_id: &str) -> Result<(), String>
     }
 }
 
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// The language session dialogs/errors speak: the frontend's UI
+/// language passed explicitly, falling back to the stored one.
+/// (Native file-dialog titles cannot read the shell's language
+/// themselves, so the caller names it.)
+fn session_lang(app: &AppHandle, lang: &str) -> &'static str {
+    match lang {
+        "id" => "id",
+        "en" => "en",
+        _ => {
+            let state = app.state::<AppState>();
+            let store = state.store.lock().unwrap();
+            ui_lang(&store)
+        }
+    }
+}
+
+/// Unlocked + account exists + awake, judged under the store lock
+/// so a delete/sleep racing a dialog, decrypt or inject cannot
+/// slip between the check and the vault write it guards. Callers
+/// re-run this immediately before writing/applying, not only at
+/// command entry.
+fn check_unlocked_awake(app: &AppHandle, account_id: &str, lang: &str) -> Result<Account, String> {
+    let state = app.state::<AppState>();
+    let store = state.store.lock().unwrap();
+    if *state.locked.lock().unwrap() {
+        return Err(if lang == "id" {
+            "Muse Deck terkunci. Buka kuncinya dulu.".to_string()
+        } else {
+            "Muse Deck is locked. Unlock it first.".to_string()
+        });
+    }
+    match store.state.accounts.iter().find(|a| a.id == account_id) {
+        None => Err(if lang == "id" {
+            "Akun itu sudah tidak ada.".to_string()
+        } else {
+            "That account no longer exists.".to_string()
+        }),
+        Some(account) if account.sleeping => Err(if lang == "id" {
+            "Akun itu sedang tidur. Bangunkan dulu (klik di sidebar), lalu coba lagi.".to_string()
+        } else {
+            "That account is asleep. Wake it first (click it in the sidebar), then try again."
+                .to_string()
+        }),
+        Some(account) => Ok(account.clone()),
+    }
+}
+
+/// The Domain value a cookie jar understands for this cookie:
+/// host-only cookies carry the bare host, domain cookies the
+/// leading-dot spelling. Omitting the domain entirely leaves
+/// some engines with an empty domain they silently drop, and
+/// always sending the bare host widens host-only cookies to
+/// subdomains on others — the dot is the distinction every
+/// engine's cookie store records.
+fn cookie_domain_arg(domain: &str, host_only: bool) -> String {
+    let domain = cookie::normalize_domain(domain);
+    if host_only {
+        domain
+    } else {
+        format!(".{domain}")
+    }
+}
+
+fn delete_cookie_from_webview(
+    webview: &tauri::Webview,
+    name: &str,
+    domain: &str,
+    path: &str,
+    host_only: bool,
+) -> Result<(), String> {
+    let cookie = tauri::webview::cookie::Cookie::build((name.to_string(), ""))
+        .domain(cookie_domain_arg(domain, host_only))
+        .path(path.to_string())
+        .build();
+    webview
+        .delete_cookie(cookie)
+        .map_err(|e| format!("Could not remove a cookie from that account: {e}"))
+}
+
 fn apply_cookies_to_webview(
     app: &AppHandle,
     account_id: &str,
@@ -5952,20 +6070,69 @@ fn apply_cookies_to_webview(
     let webview = app.get_webview(&account_label(account_id)).ok_or_else(|| {
         "That account view is not ready yet. Open the account once, then try again.".to_string()
     })?;
+    let now = now_unix();
+    let mut applied = 0usize;
     for stored in cookies {
-        let cookie =
+        // Setting an expired cookie deletes it in the jar; skip it
+        // instead of claiming the session was applied.
+        if stored.expires_unix.is_some_and(|expires| expires <= now) {
+            continue;
+        }
+        // Recorded attributes are respected; a legacy cookie with
+        // none keeps the historical Secure/HttpOnly/Lax apply.
+        // Host-only cookies must not widen to subdomains.
+        let mut builder =
             tauri::webview::cookie::Cookie::build((stored.name.clone(), stored.value.clone()))
-                .domain(stored.domain.clone())
+                .domain(cookie_domain_arg(
+                    &stored.domain,
+                    stored.host_only_or_default(),
+                ))
                 .path(stored.path.clone())
-                .secure(true)
-                .http_only(true)
-                .same_site(tauri::webview::cookie::SameSite::Lax)
-                .build();
+                .secure(stored.secure_or_default())
+                .http_only(stored.http_only_or_default());
+        builder = match &stored.same_site {
+            None => builder.same_site(tauri::webview::cookie::SameSite::Lax),
+            Some(None) => builder,
+            Some(Some(value)) => builder.same_site(match value.as_str() {
+                "strict" => tauri::webview::cookie::SameSite::Strict,
+                "none" => tauri::webview::cookie::SameSite::None,
+                _ => tauri::webview::cookie::SameSite::Lax,
+            }),
+        };
+        builder = match stored.expires_unix {
+            Some(expires) => {
+                let when =
+                    tauri::webview::cookie::time::OffsetDateTime::from_unix_timestamp(expires)
+                        .map_err(|_| "A stored cookie has an invalid expiry.".to_string())?;
+                builder.expires(when)
+            }
+            // No expiry recorded: a session cookie, explicitly.
+            None => builder.expires(None::<tauri::webview::cookie::time::OffsetDateTime>),
+        };
         webview
-            .set_cookie(cookie)
+            .set_cookie(builder.build())
             .map_err(|e| format!("Could not set the cookie in that account: {e}"))?;
+        applied += 1;
+    }
+    if applied == 0 {
+        return Err(
+            "Every stored cookie for this account has expired. Sign in again, or import a fresh session."
+                .to_string(),
+        );
     }
     Ok(())
+}
+
+/// Reload the account page home after a cookie change, only while
+/// the route allows traffic (fail-closed) and the app is unlocked.
+fn reload_account_if_route_allowed(app: &AppHandle, account_id: &str) {
+    let state = app.state::<AppState>();
+    if *state.locked.lock().unwrap() || !state.machine.lock().unwrap().traffic_allowed() {
+        return;
+    }
+    if let Some(webview) = app.get_webview(&account_label(account_id)) {
+        let _ = webview.navigate(Url::parse(&home_url()).unwrap());
+    }
 }
 
 /// Import a pasted Muse session cookie for one account: stored
@@ -5977,48 +6144,37 @@ async fn import_cookie(
     account_id: String,
     paste: String,
 ) -> Result<Snapshot, String> {
-    ensure_account_awake(&app, &account_id)?;
-    let (cookies, lang) = {
-        let state = app.state::<AppState>();
-        let store = state.store.lock().unwrap();
-        (
-            cookie::parse_cookie_paste(&paste, ui_lang(&store))?,
-            ui_lang(&store),
-        )
-    };
-    let _ = lang;
+    let lang = session_lang(&app, "");
+    check_unlocked_awake(&app, &account_id, lang)?;
+    let cookies = cookie::parse_cookie_paste(&paste, lang)?;
+    // Vault write judged under the store lock: an account deleted
+    // or slept, or an app locked, since entry must not leave an
+    // orphan vault entry behind.
     {
         let state = app.state::<AppState>();
         let mut store = state.store.lock().unwrap();
+        if *state.locked.lock().unwrap() {
+            return Err("Muse Deck is locked. Unlock it first.".to_string());
+        }
+        match store.state.accounts.iter().find(|a| a.id == account_id) {
+            None => return Err("That account no longer exists.".to_string()),
+            Some(account) if account.sleeping => {
+                return Err(
+                    "That account is asleep. Wake it first (click it in the sidebar), then try again."
+                        .to_string(),
+                );
+            }
+            Some(_) => {}
+        }
         let text = serde_json::to_string(&cookies).map_err(|e| e.to_string())?;
         store.vault_put(&cookie::vault_key(&account_id), &text)?;
     }
     // Make sure the permanent webview exists before injecting.
-    let account = {
-        let state = app.state::<AppState>();
-        let store = state.store.lock().unwrap();
-        store
-            .state
-            .accounts
-            .iter()
-            .find(|a| a.id == account_id)
-            .cloned()
-    };
-    if let Some(account) = account {
-        create_account_webview(&app, &account)?;
-    }
+    let account = check_unlocked_awake(&app, &account_id, lang)?;
+    create_account_webview(&app, &account)?;
+    check_unlocked_awake(&app, &account_id, lang)?;
     apply_cookies_to_webview(&app, &account_id, &cookies)?;
-    if app
-        .state::<AppState>()
-        .machine
-        .lock()
-        .unwrap()
-        .traffic_allowed()
-    {
-        if let Some(webview) = app.get_webview(&account_label(&account_id)) {
-            let _ = webview.navigate(Url::parse(&home_url()).unwrap());
-        }
-    }
+    reload_account_if_route_allowed(&app, &account_id);
     emit_state(&app);
     Ok(snapshot(&app))
 }
@@ -6028,7 +6184,8 @@ async fn import_cookie(
 /// until the user explicitly re-applies.
 #[tauri::command]
 async fn apply_stored_cookie(app: AppHandle, account_id: String) -> Result<Snapshot, String> {
-    ensure_account_awake(&app, &account_id)?;
+    let lang = session_lang(&app, "");
+    check_unlocked_awake(&app, &account_id, lang)?;
     let cookies: Vec<cookie::StoredCookie> = {
         let state = app.state::<AppState>();
         let store = state.store.lock().unwrap();
@@ -6039,18 +6196,9 @@ async fn apply_stored_cookie(app: AppHandle, account_id: String) -> Result<Snaps
             _ => return Err("No cookie is stored for this account.".to_string()),
         }
     };
+    check_unlocked_awake(&app, &account_id, lang)?;
     apply_cookies_to_webview(&app, &account_id, &cookies)?;
-    if app
-        .state::<AppState>()
-        .machine
-        .lock()
-        .unwrap()
-        .traffic_allowed()
-    {
-        if let Some(webview) = app.get_webview(&account_label(&account_id)) {
-            let _ = webview.navigate(Url::parse(&home_url()).unwrap());
-        }
-    }
+    reload_account_if_route_allowed(&app, &account_id);
     emit_state(&app);
     Ok(snapshot(&app))
 }
@@ -6072,15 +6220,559 @@ async fn remove_stored_cookie(app: AppHandle, account_id: String) -> Result<Snap
     };
     if let Some(webview) = app.get_webview(&account_label(&account_id)) {
         for stored in &cookies {
-            let cookie = tauri::webview::cookie::Cookie::build((stored.name.clone(), ""))
-                .domain(stored.domain.clone())
-                .path(stored.path.clone())
-                .build();
-            let _ = webview.delete_cookie(cookie);
+            let _ = delete_cookie_from_webview(
+                &webview,
+                &stored.name,
+                &stored.domain,
+                &stored.path,
+                stored.host_only_or_default(),
+            );
         }
     }
     emit_state(&app);
     Ok(snapshot(&app))
+}
+
+/// One live webview cookie as a stored cookie, attributes and
+/// all. Cookies without a domain cannot be proven muse.ai, so
+/// they never enter an export.
+fn live_cookie_to_stored(
+    live: &tauri::webview::cookie::Cookie<'static>,
+) -> Option<cookie::StoredCookie> {
+    let raw_domain = live.domain()?;
+    // The jar spells a domain cookie with a leading dot and a
+    // host-only cookie with the bare host; that distinction is
+    // the only host-only signal the engines expose.
+    let host_only = !raw_domain.trim().starts_with('.');
+    let domain = cookie::normalize_domain(raw_domain);
+    let path = match live.path() {
+        Some(path) if path.starts_with('/') => path.to_string(),
+        _ => "/".to_string(),
+    };
+    let expires_unix = live
+        .expires_datetime()
+        .map(|when| when.unix_timestamp())
+        .or_else(|| live.max_age().map(|age| now_unix() + age.whole_seconds()));
+    Some(cookie::StoredCookie {
+        name: live.name().to_string(),
+        value: live.value().to_string(),
+        domain,
+        path,
+        // Unknown flags default on for a Muse session cookie: an
+        // engine that does not report them must not strip Secure
+        // (dropping __Secure- cookies) or HttpOnly on export.
+        secure: Some(live.secure().unwrap_or(true)),
+        http_only: Some(live.http_only().unwrap_or(true)),
+        same_site: Some(live.same_site().map(|value| {
+            match value {
+                tauri::webview::cookie::SameSite::Strict => "strict",
+                tauri::webview::cookie::SameSite::None => "none",
+                _ => "lax",
+            }
+            .to_string()
+        })),
+        expires_unix,
+        host_only: Some(host_only),
+    })
+}
+
+/// Write a session file with owner-only permissions where the OS
+/// has them (Unix 0600, set before any bytes land so an existing
+/// wider-permission file is tightened first). Windows relies on
+/// the user profile ACL of wherever the user chose to save.
+fn write_session_file(path: &std::path::Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| format!("Could not write the session file: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("Could not write the session file: {e}"))?;
+    }
+    file.set_len(0)
+        .and_then(|()| file.write_all(text.as_bytes()))
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("Could not write the session file: {e}"))
+}
+
+/// Export this account's session as a password-encrypted file.
+/// Cookies are read natively from the live webview, merged
+/// live-first with the stored vault copy, encrypted natively, and
+/// written to a user-picked path — values never reach the
+/// frontend or logs. `Ok(false)` means the save dialog was
+/// cancelled and nothing was written.
+#[tauri::command]
+async fn export_session_file(
+    app: AppHandle,
+    account_id: String,
+    password: String,
+    lang: String,
+) -> Result<bool, String> {
+    let lang = session_lang(&app, &lang);
+    check_unlocked_awake(&app, &account_id, lang)?;
+    cookie::check_session_password(&password, lang)?;
+    let (account_name, stored, stored_damaged) = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().unwrap();
+        let account_name = store
+            .state
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        let (stored, damaged) = match store.vault_get(&cookie::vault_key(&account_id)) {
+            Ok(Some(text)) => match serde_json::from_str::<Vec<cookie::StoredCookie>>(&text) {
+                Ok(cookies) => (cookies, false),
+                Err(_) => (Vec::new(), true),
+            },
+            Ok(None) => (Vec::new(), false),
+            Err(_) => (Vec::new(), true),
+        };
+        (account_name, stored, damaged)
+    };
+    // The live webview is the source of truth; without one there
+    // is no current session to export, only a possibly stale copy.
+    let webview = app.get_webview(&account_label(&account_id)).ok_or_else(|| {
+        if lang == "id" {
+            "Tampilan akun itu belum siap. Buka akunnya sekali, masuk, lalu ekspor lagi."
+                .to_string()
+        } else {
+            "That account view is not ready yet. Open the account once, sign in, then export again."
+                .to_string()
+        }
+    })?;
+    // cookies() blocks waiting on the engine (and deadlocks a
+    // synchronous command on Windows): keep it off the async pool.
+    let live = tauri::async_runtime::spawn_blocking(move || {
+        webview
+            .cookies()
+            .map(|cookies| {
+                cookies
+                    .iter()
+                    .filter_map(live_cookie_to_stored)
+                    .collect::<Vec<_>>()
+            })
+            .map_err(|_| "Could not read this account's session cookies.".to_string())
+    })
+    .await
+    .map_err(|e| format!("Could not read this account's session cookies: {e}"))??;
+    let now = now_unix();
+    let merged = cookie::merge_for_export(&stored, &live, now, lang)?;
+    if merged.is_empty() {
+        return Err(if stored_damaged {
+            if lang == "id" {
+                "Cookie tersimpan akun ini rusak dan tidak ada sesi aktif. Masuk dulu, lalu ekspor lagi."
+                    .to_string()
+            } else {
+                "This account's stored cookie is damaged and there is no live session. Sign in first, then export again."
+                    .to_string()
+            }
+        } else if lang == "id" {
+            "Tidak ada sesi Muse untuk akun ini. Masuk dulu, lalu ekspor lagi.".to_string()
+        } else {
+            "No Muse session was found for this account. Sign in first, then export again."
+                .to_string()
+        });
+    }
+    // PBKDF2 at 600k iterations is deliberately slow: off-pool.
+    // Encrypt refuses an over-cap or oversized session, so no
+    // invalid file is ever offered a save path.
+    let text = tauri::async_runtime::spawn_blocking(move || {
+        cookie::encrypt_session(&account_name, &merged, &password, now, lang)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let (tx, rx) = std::sync::mpsc::channel::<Option<std::path::PathBuf>>();
+    let mut builder = app
+        .dialog()
+        .file()
+        .set_title(if lang == "id" {
+            "Simpan file sesi Muse Deck terenkripsi"
+        } else {
+            "Save encrypted Muse Deck session file"
+        })
+        .set_file_name("muse-deck-session.json")
+        .add_filter("Muse Deck session", &["json"]);
+    if let Some(window) = app.get_window("main") {
+        builder = builder.set_parent(&window);
+    }
+    builder.save_file(move |file| {
+        let path = file.and_then(|f| f.into_path().ok());
+        let _ = tx.send(path);
+    });
+    let path = tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or(None))
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(path) = path else {
+        return Ok(false);
+    };
+    // Auto-lock / sleep / delete may have engaged while the dialog
+    // was open: re-judge under the store lock right before writing.
+    check_unlocked_awake(&app, &account_id, lang)?;
+    write_session_file(&path, &text)?;
+    emit_state(&app);
+    Ok(true)
+}
+
+/// Parked imports live this long between preview and confirmation.
+const PARKED_IMPORT_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+/// At most this many parked imports at once; the oldest is evicted.
+const PARKED_IMPORT_CAP: usize = 4;
+
+/// Phase one of session import: pick + decrypt the file natively
+/// and park its cookies under a one-time token. The frontend
+/// learns only the source account name + cookie count, shows a
+/// confirmation naming the target account, and either applies by
+/// token or cancels. `Ok(None)` means the picker was cancelled
+/// and nothing changed.
+#[tauri::command]
+async fn preview_session_import(
+    app: AppHandle,
+    account_id: String,
+    password: String,
+    lang: String,
+) -> Result<Option<SessionImportPreview>, String> {
+    let lang = session_lang(&app, &lang);
+    check_unlocked_awake(&app, &account_id, lang)?;
+    cookie::check_session_password(&password, lang)?;
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+    let mut builder = app
+        .dialog()
+        .file()
+        .set_title(if lang == "id" {
+            "Pilih file sesi Muse Deck"
+        } else {
+            "Choose a Muse Deck session file"
+        })
+        .add_filter("Muse Deck session", &["json"]);
+    if let Some(window) = app.get_window("main") {
+        builder = builder.set_parent(&window);
+    }
+    builder.pick_file(move |file| {
+        let path = file
+            .and_then(|f| f.into_path().ok())
+            .map(|p| p.to_string_lossy().to_string());
+        let _ = tx.send(path);
+    });
+    let path = tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or(None))
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    check_unlocked_awake(&app, &account_id, lang)?;
+    let text = read_text_capped(&path, cookie::SESSION_MAX_FILE_BYTES)
+        .map_err(|_| {
+            if lang == "id" {
+                "File itu tidak bisa dibaca. Pilih file sesi Muse Deck.".to_string()
+            } else {
+                "That file could not be read. Choose a Muse Deck session file.".to_string()
+            }
+        })?
+        .ok_or_else(|| {
+            if lang == "id" {
+                "File itu terlalu besar untuk file sesi Muse Deck. Tidak ada yang diubah."
+                    .to_string()
+            } else {
+                "That file is too large to be a Muse Deck session file. Nothing was changed."
+                    .to_string()
+            }
+        })?;
+    let now = now_unix();
+    let imported = tauri::async_runtime::spawn_blocking(move || {
+        cookie::decrypt_session(&text, &password, now, lang)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    // Auto-lock / sleep / delete may have engaged while picking or
+    // decrypting: never park a session for a gone account.
+    check_unlocked_awake(&app, &account_id, lang)?;
+    let mut token_bytes = [0u8; 16];
+    rand::fill(&mut token_bytes);
+    let token = token_bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let preview = SessionImportPreview {
+        token: token.clone(),
+        account_name: imported.account_name,
+        cookie_count: imported.cookies.len(),
+    };
+    {
+        let state = app.state::<AppState>();
+        let mut parked = state.parked_session_imports.lock().unwrap();
+        let now_instant = std::time::Instant::now();
+        parked.retain(|_, entry| entry.expires_at > now_instant);
+        while parked.len() >= PARKED_IMPORT_CAP {
+            let Some(oldest) = parked
+                .iter()
+                .min_by_key(|(_, entry)| entry.expires_at)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            parked.remove(&oldest);
+        }
+        parked.insert(
+            token,
+            ParkedSessionImport {
+                account_id,
+                cookies: imported.cookies,
+                expires_at: now_instant + PARKED_IMPORT_TTL,
+            },
+        );
+    }
+    Ok(Some(preview))
+}
+
+/// Drop a parked import without applying it (confirmation
+/// cancelled). Unknown tokens are already gone; that is fine.
+#[tauri::command]
+async fn cancel_session_import(app: AppHandle, token: String) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    state.parked_session_imports.lock().unwrap().remove(&token);
+    Ok(())
+}
+
+/// The live jar's Muse cookie identities (name, domain, path,
+/// host-only), for clearing/rollback. Other sites' cookies in
+/// the profile are never touched.
+fn muse_jar_identities(
+    live: &[tauri::webview::cookie::Cookie<'static>],
+) -> Vec<(String, String, String, bool)> {
+    live.iter()
+        .filter_map(|cookie| {
+            let raw_domain = cookie.domain()?;
+            if !cookie::allowed_domain(raw_domain) {
+                return None;
+            }
+            let path = match cookie.path() {
+                Some(path) if path.starts_with('/') => path.to_string(),
+                _ => "/".to_string(),
+            };
+            Some((
+                cookie.name().to_string(),
+                cookie::normalize_domain(raw_domain),
+                path,
+                !raw_domain.trim().starts_with('.'),
+            ))
+        })
+        .collect()
+}
+
+/// Best-effort undo of a failed session import: remove the new
+/// file's cookies from the jar, put the old jar snapshot back,
+/// and restore the old stored copy (only while the account still
+/// exists — a deleted account must not regain a vault orphan).
+/// Returns whether every step succeeded, so the error can be
+/// honest about a partial rollback.
+fn rollback_session_import(
+    app: &AppHandle,
+    account_id: &str,
+    new_cookies: &[cookie::StoredCookie],
+    old_jar: &[cookie::StoredCookie],
+    old_stored_raw: &Option<String>,
+) -> bool {
+    let mut complete = true;
+    if let Some(webview) = app.get_webview(&account_label(account_id)) {
+        for cookie in new_cookies {
+            if delete_cookie_from_webview(
+                &webview,
+                &cookie.name,
+                &cookie.domain,
+                &cookie.path,
+                cookie.host_only_or_default(),
+            )
+            .is_err()
+            {
+                complete = false;
+            }
+        }
+        let now = now_unix();
+        // Dedupe and chunk: the old jar may hold more cookies than
+        // the canonical session cap, and one apply call validates
+        // at that cap — restoring must not fail on count alone.
+        let mut seen = std::collections::HashSet::new();
+        let restorable: Vec<cookie::StoredCookie> = old_jar
+            .iter()
+            .filter(|cookie| cookie.expires_unix.is_none_or(|expires| expires > now))
+            .filter(|cookie| seen.insert(cookie.dedupe_key()))
+            .cloned()
+            .collect();
+        for chunk in restorable.chunks(cookie::MAX_COOKIES) {
+            if apply_cookies_to_webview(app, account_id, chunk).is_err() {
+                complete = false;
+            }
+        }
+    }
+    let state = app.state::<AppState>();
+    let mut store = state.store.lock().unwrap();
+    if store.state.accounts.iter().any(|a| a.id == account_id) {
+        let restored = match old_stored_raw {
+            Some(raw) => store.vault_put(&cookie::vault_key(account_id), raw),
+            None => store.vault_remove(&cookie::vault_key(account_id)),
+        };
+        if restored.is_err() {
+            complete = false;
+        }
+    }
+    complete
+}
+
+/// Phase two of session import: apply a parked, confirmed import
+/// to this one account. Existing Muse cookies in the jar that
+/// are not in the file are cleared first, the new cookies are
+/// injected, and the vault copy is committed only after the
+/// inject succeeds — a partial failure attempts to roll the jar
+/// and the stored copy back to their pre-import snapshot. The
+/// token is one-time: it is consumed whether apply succeeds or
+/// not, so a failed import starts again from the file.
+#[tauri::command]
+async fn apply_session_import(
+    app: AppHandle,
+    account_id: String,
+    token: String,
+    lang: String,
+) -> Result<bool, String> {
+    let lang = session_lang(&app, &lang);
+    let parked = {
+        let state = app.state::<AppState>();
+        let removed = state.parked_session_imports.lock().unwrap().remove(&token);
+        removed
+    };
+    let Some(parked) = parked else {
+        return Err(if lang == "id" {
+            "Impor itu sudah kedaluwarsa atau sudah dipakai. Pilih file sesinya lagi.".to_string()
+        } else {
+            "That import has expired or was already used. Choose the session file again."
+                .to_string()
+        });
+    };
+    if parked.account_id != account_id || parked.expires_at <= std::time::Instant::now() {
+        return Err(if lang == "id" {
+            "Impor itu sudah kedaluwarsa. Pilih file sesinya lagi.".to_string()
+        } else {
+            "That import has expired. Choose the session file again.".to_string()
+        });
+    }
+    let cookies = parked.cookies;
+    let account = check_unlocked_awake(&app, &account_id, lang)?;
+    create_account_webview(&app, &account)?;
+    let webview = app
+        .get_webview(&account_label(&account_id))
+        .ok_or_else(|| {
+            if lang == "id" {
+                "Tampilan akun itu belum siap. Buka akunnya sekali, lalu impor lagi.".to_string()
+            } else {
+                "That account view is not ready yet. Open the account once, then import again."
+                    .to_string()
+            }
+        })?;
+    // Snapshot the old stored copy and the old live jar before
+    // touching either, for rollback.
+    let old_stored_raw = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().unwrap();
+        store
+            .vault_get(&cookie::vault_key(&account_id))
+            .unwrap_or_default()
+    };
+    let live_snapshot = {
+        let webview = webview.clone();
+        tauri::async_runtime::spawn_blocking(move || webview.cookies())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|_| {
+                if lang == "id" {
+                    "Cookie akun itu tidak bisa dibaca. Tidak ada yang diubah.".to_string()
+                } else {
+                    "That account's cookies could not be read. Nothing was changed.".to_string()
+                }
+            })?
+    };
+    let old_identities = muse_jar_identities(&live_snapshot);
+    let old_jar: Vec<cookie::StoredCookie> = live_snapshot
+        .iter()
+        .filter_map(live_cookie_to_stored)
+        .filter(|cookie| cookie::allowed_domain(&cookie.domain))
+        .collect();
+    let new_keys: std::collections::HashSet<(String, String, String, bool)> =
+        cookies.iter().map(|cookie| cookie.dedupe_key()).collect();
+    let failed = |app: &AppHandle, message: String| -> String {
+        if rollback_session_import(app, &account_id, &cookies, &old_jar, &old_stored_raw) {
+            message
+        } else if lang == "id" {
+            format!("{message} Pemulihan sesi sebelumnya tidak sepenuhnya berhasil; periksa akun ini sebelum memakainya.")
+        } else {
+            format!("{message} Restoring the previous session did not fully succeed; check this account before using it.")
+        }
+    };
+    // Clear existing Muse cookies that are not in the file, so a
+    // leftover cookie from the previous session cannot mix with
+    // the imported one.
+    check_unlocked_awake(&app, &account_id, lang)?;
+    for (name, domain, path, host_only) in &old_identities {
+        let key = (name.clone(), domain.clone(), path.clone(), *host_only);
+        if new_keys.contains(&key) {
+            continue;
+        }
+        if let Err(error) = delete_cookie_from_webview(&webview, name, domain, path, *host_only) {
+            return Err(failed(&app, error));
+        }
+    }
+    check_unlocked_awake(&app, &account_id, lang)?;
+    if let Err(error) = apply_cookies_to_webview(&app, &account_id, &cookies) {
+        return Err(failed(&app, error));
+    }
+    // Commit the vault copy only now, judged under the store lock:
+    // a delete/sleep/lock that landed during the inject must not
+    // leave an orphan entry for a gone account.
+    let commit = {
+        let state = app.state::<AppState>();
+        let mut store = state.store.lock().unwrap();
+        if *state.locked.lock().unwrap() {
+            Err(if lang == "id" {
+                "Muse Deck terkunci. Buka kuncinya dulu.".to_string()
+            } else {
+                "Muse Deck is locked. Unlock it first.".to_string()
+            })
+        } else {
+            match store.state.accounts.iter().find(|a| a.id == account_id) {
+                None => Err(if lang == "id" {
+                    "Akun itu sudah tidak ada.".to_string()
+                } else {
+                    "That account no longer exists.".to_string()
+                }),
+                Some(account) if account.sleeping => Err(if lang == "id" {
+                    "Akun itu sedang tidur. Bangunkan dulu (klik di sidebar), lalu coba lagi."
+                        .to_string()
+                } else {
+                    "That account is asleep. Wake it first (click it in the sidebar), then try again."
+                        .to_string()
+                }),
+                Some(_) => {
+                    let text = serde_json::to_string(&cookies).map_err(|e| e.to_string())?;
+                    store.vault_put(&cookie::vault_key(&account_id), &text)
+                }
+            }
+        }
+    };
+    if let Err(error) = commit {
+        return Err(failed(&app, error));
+    }
+    reload_account_if_route_allowed(&app, &account_id);
+    emit_state(&app);
+    Ok(true)
 }
 
 // ------------------------------------------------- download folder /
@@ -7212,6 +7904,9 @@ fn lock_app(app: &AppHandle) {
         return;
     }
     *state.locked.lock().unwrap() = true;
+    // A decrypted session waiting for import confirmation does
+    // not survive a lock.
+    state.parked_session_imports.lock().unwrap().clear();
     // Account traffic is blocked while locked; the tunnel process
     // may stay up, but nothing flows until unlock re-verifies.
     state.forwarder.set_mode(Upstream::Blocked);
@@ -8524,6 +9219,7 @@ pub fn run() {
                 tray_hide_notified: AtomicBool::new(false),
                 auto_invite_pending: Mutex::new(std::collections::HashMap::new()),
                 auto_invite_busy: Mutex::new(std::collections::HashSet::new()),
+                parked_session_imports: Mutex::new(std::collections::HashMap::new()),
                 #[cfg(target_os = "windows")]
                 browser_args: browser_args.clone(),
             });
@@ -8844,6 +9540,10 @@ pub fn run() {
             import_cookie,
             apply_stored_cookie,
             remove_stored_cookie,
+            export_session_file,
+            preview_session_import,
+            apply_session_import,
+            cancel_session_import,
             pick_download_dir,
             pick_room_save_path,
             write_room_saved_file,

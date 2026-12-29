@@ -35,6 +35,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewParent
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
@@ -564,6 +565,14 @@ class MainActivity : AppCompatActivity() {
     private var tourStepIndices: List<Int>? = null
     private var tourOnDone: (() -> Unit)? = null
     private var tourHighlighted: Pair<View, Drawable?>? = null
+    // Generasi langkah tour: post pengukuran/scroll langkah
+    // lama tidak boleh memosisikan kartu langkah baru.
+    private var tourGeneration = 0
+    // Posisi scroll asli view yang digeser tour, dipulihkan
+    // saat tour selesai (ScrollView: x/y; ListView: posisi
+    // pertama + offset atasnya).
+    private val tourScrollRestore =
+        mutableMapOf<View, Pair<Int, Int>>()
     private lateinit var statusText: TextView
     private lateinit var ipText: TextView
     private lateinit var vpnSwitch: SwitchCompat
@@ -716,6 +725,34 @@ class MainActivity : AppCompatActivity() {
     private val importLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) importConf(uri)
+        }
+
+    // Ekspor file sesi satu akun (SAF CreateDocument): isi file
+    // terenkripsi kata sandi hanya hidup di memori selama pemilih
+    // terbuka (tidak pernah ke penyimpanan aplikasi/log).
+    private var pendingSessionExportContent: String? = null
+    private var pendingSessionExportCount: Int = 0
+    private var pendingSessionExportAccountId: String? = null
+    // Token generasi kerja file sesi: Batal saat PBKDF2 jalan
+    // menaikkan generasi, jadi hasil kerja lama tidak pernah
+    // membuka pemilih SAF / menyimpan / menyuntik. Byte/kata
+    // sandi kerja dimiliki salinan tugasnya sendiri, jadi
+    // pembatalan tidak pernah menolkan byte yang sedang
+    // dipakai tugas lain.
+    @Volatile
+    private var sessionWorkGeneration = 0
+    private val sessionExportLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.CreateDocument("application/json")
+        ) { uri -> onSessionExportPicked(uri) }
+
+    // Impor file sesi satu akun (SAF OpenDocument): akun tujuan
+    // dicatat sebelum pemilih dibuka; kata sandi ditanya sesudah
+    // file terbaca terbatas.
+    private var pendingSessionImportAccountId: String? = null
+    private val sessionImportLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            onSessionImportPicked(uri)
         }
 
     // Room media picker (SAF): the open RoomPage handles the result.
@@ -17797,19 +17834,23 @@ class MainActivity : AppCompatActivity() {
      * Suntikkan cookie sesi impor tersimpan ke profil WebView akun ini
      * saja. Nilai cookie tidak pernah ditampilkan/dilog.
      */
+    /** CookieManager profil akun ini (atau global bila lama). */
+    private fun cookieManagerFor(accountId: String): CookieManager =
+        if (WebViewFeature.isFeatureSupported(
+                WebViewFeature.MULTI_PROFILE
+            )
+        ) {
+            ProfileStore.getInstance()
+                .getOrCreateProfile(profileName(accountId)).cookieManager
+        } else {
+            CookieManager.getInstance()
+        }
+
     private fun injectStoredCookies(accountId: String) {
         val cookies = store.loadAccountCookies(accountId)
         if (cookies.isEmpty()) return
         try {
-            val manager = if (WebViewFeature.isFeatureSupported(
-                    WebViewFeature.MULTI_PROFILE
-                )
-            ) {
-                ProfileStore.getInstance()
-                    .getOrCreateProfile(profileName(accountId)).cookieManager
-            } else {
-                CookieManager.getInstance()
-            }
+            val manager = cookieManagerFor(accountId)
             for (cookie in cookies) {
                 manager.setCookie(
                     "https://${cookie.domain}", cookieHeaderValue(cookie)
@@ -18991,6 +19032,9 @@ class MainActivity : AppCompatActivity() {
         val tourIndicesWas = tourStepIndices
         closePopup()
         clearTourHighlight()
+        // Scroll view lama dipulihkan sebelum UI dibangun ulang;
+        // tour yang dilanjutkan mencatat ulang posisi barunya.
+        restoreTourScroll()
         tourOverlay = null
         tourOnDone = null
         for (web in webViews.values) {
@@ -19365,7 +19409,10 @@ class MainActivity : AppCompatActivity() {
                     "Di atas chat selalu ada chip rute (yang " +
                     "dilingkari biru): timezone, bahasa " +
                     "halaman, dan bukti IP. Hijau hanya bila " +
-                    "IP terbukti berganti lewat VPN.",
+                    "IP terbukti berganti lewat VPN. " +
+                    "Baru juga: ekspor/impor file sesi " +
+                    "terenkripsi dari menu akun (langkah " +
+                    "terakhir tour ini).",
                 "The ☰ menu is replaced by a bottom bar: Chat, " +
                     "Accounts, Projects, Room, Privacy, " +
                     "Settings — badges show how many accounts " +
@@ -19373,7 +19420,10 @@ class MainActivity : AppCompatActivity() {
                     "there is always a route chip (circled in " +
                     "blue): timezone, page language, and IP " +
                     "proof. Green only when the IP is proven " +
-                    "changed via the VPN."
+                    "changed via the VPN. Also new: encrypted " +
+                    "session-file export/import from the " +
+                    "account menu (the last step of this " +
+                    "tour)."
             )
         ),
         TourStep(
@@ -19633,6 +19683,34 @@ class MainActivity : AppCompatActivity() {
                     "awake account = one live page). Stop it " +
                     "with the switch or the notification's " +
                     "Stop button; force-stop always kills it."
+            )
+        )
+,
+        TourStep(
+            s(
+                "Yang baru: ekspor/impor file sesi terenkripsi",
+                "What's new: encrypted session export/import"
+            ),
+            s(
+                "Menu … akun di daftar Akun ini, lalu Cookie " +
+                    "sesi, sekarang punya Ekspor file sesi dan " +
+                    "Impor file sesi: pindahkan sesi login satu " +
+                    "akun ke perangkat/aplikasi Muse Deck lain " +
+                    "sebagai file terenkripsi kata sandi (min. " +
+                    "12 karakter). File + kata sandinya setara " +
+                    "kunci masuk akun — jangan pernah bagikan " +
+                    "keduanya, dan kata sandi yang lupa tidak " +
+                    "bisa dipulihkan.",
+                "An account's … menu on this Accounts list, " +
+                    "then Session cookies, now has Export " +
+                    "session file and Import session file: " +
+                    "move one account's sign-in session to " +
+                    "another device/Muse Deck app as a " +
+                    "password-encrypted file (min. 12 " +
+                    "characters). The file + its password are " +
+                    "equivalent to a sign-in key — never share " +
+                    "either, and a forgotten password cannot " +
+                    "be recovered."
             )
         )
     )
@@ -19917,7 +19995,35 @@ class MainActivity : AppCompatActivity() {
             )
         ),
         TourStep(
-            s("11. Unduhan, Setelan, lalu selesai", "11. Downloads, Settings, then done"),
+            s(
+                "11. Ekspor/impor file sesi terenkripsi",
+                "11. Encrypted session export/import"
+            ),
+            s(
+                "Menu … akun di daftar Akun ini, lalu Cookie " +
+                    "sesi, punya Ekspor file sesi dan Impor " +
+                    "file sesi: pindahkan sesi login satu akun " +
+                    "ke perangkat/aplikasi Muse Deck lain " +
+                    "sebagai file terenkripsi kata sandi (min. " +
+                    "12 karakter), tanpa login ulang. File + " +
+                    "kata sandinya setara kunci masuk akun — " +
+                    "jangan pernah bagikan keduanya, dan kata " +
+                    "sandi yang lupa tidak bisa dipulihkan.",
+                "An account's … menu on this Accounts list, " +
+                    "then Session cookies, has Export session " +
+                    "file and Import session file: move one " +
+                    "account's sign-in session to another " +
+                    "device/Muse Deck app as a " +
+                    "password-encrypted file (min. 12 " +
+                    "characters), without signing in again. " +
+                    "The file + its password are equivalent " +
+                    "to a sign-in key — never share either, " +
+                    "and a forgotten password cannot be " +
+                    "recovered."
+            )
+        ),
+        TourStep(
+            s("12. Unduhan, Setelan, lalu selesai", "12. Downloads, Settings, then done"),
             s(
                 "Setelan > Unduhan & folder berisi daftar unduhanmu (nama + folder tujuan selalu disebut). Tab Setelan " +
                     "ini berisi semuanya: Jalur internet, " +
@@ -19951,10 +20057,25 @@ class MainActivity : AppCompatActivity() {
             background = roundedBg(card, 20, hairline)
             setPadding(dp(20), dp(16), dp(20), dp(16))
             elevation = dp(8).toFloat()
+            // Lebar awal dari ukuran layar (bukan selebar
+            // penuh) supaya tidak ada kedip kartu penuh
+            // sebelum positionTourCard mengukur langkahnya.
             layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                tourCardLayout(
+                    resources.displayMetrics.widthPixels,
+                    resources.displayMetrics.heightPixels,
+                    0, 0, 0, 0, 0,
+                    dp(12), dp(280),
+                    if (resources.displayMetrics.widthPixels >
+                        resources.displayMetrics.heightPixels
+                    ) {
+                        dp(420)
+                    } else {
+                        dp(560)
+                    }
+                ).cardWidth,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             ).apply { setMargins(dp(12), dp(12), dp(12), dp(12)) }
         }
         val progressText = label("", 13f, bold = true, color = inkSecondary)
@@ -20034,8 +20155,9 @@ class MainActivity : AppCompatActivity() {
         overlay.addView(cardView)
         // Simpan referensi render di tag supaya showTourStep bisa
         // memperbarui kartu yang sama.
-        overlay.tag = TourCard(progressText, progress, titleText, bodyText,
-            backButton, skipButton, nextButton, bodyScroll)
+        overlay.tag = TourCard(cardView, progressText, progress,
+            titleText, bodyText, backButton, skipButton, nextButton,
+            bodyScroll)
         tourOverlay = overlay
         frame.addView(
             overlay,
@@ -20048,6 +20170,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private class TourCard(
+        val container: LinearLayout,
         val progressText: TextView,
         val progress: ProgressBar,
         val titleText: TextView,
@@ -20061,6 +20184,7 @@ class MainActivity : AppCompatActivity() {
     private fun showTourStep(step: Int) {
         val overlay = tourOverlay ?: return
         val steps = tourSteps()
+        tourGeneration++
         tourStepIndex = tourStepAfter(step, 0, steps.size)
         val cardView = overlay.tag as TourCard
         cardView.progressText.text = s(
@@ -20071,25 +20195,10 @@ class MainActivity : AppCompatActivity() {
         cardView.titleText.text = steps[tourStepIndex].title
         cardView.bodyText.text = steps[tourStepIndex].body
         cardView.bodyScroll.scrollTo(0, 0)
-        // Cap tinggi isi: di landscape/font besar kartu tidak boleh
-        // mendorong tombol keluar layar; isi pendek tetap ringkas.
-        cardView.bodyScroll.post {
-            val cap = minOf(
-                dp(320),
-                (resources.displayMetrics.heightPixels * 0.34f).toInt()
-            )
-            val content = cardView.bodyScroll.getChildAt(0)?.height ?: 0
-            val params = cardView.bodyScroll.layoutParams
-            val target = if (content > cap) {
-                cap
-            } else {
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            }
-            if (params.height != target) {
-                params.height = target
-                cardView.bodyScroll.layoutParams = params
-            }
-        }
+        // Cap tinggi isi dipasang di positionTourCard dari
+        // tata letak langkah ini (atas/bawah maks 45% overlay,
+        // samping landscape hampir setinggi overlay); isi
+        // yang lebih panjang di-scroll, tombol selalu terlihat.
         cardView.backButton.visibility =
             if (tourStepIndex == 0) View.GONE else View.VISIBLE
         // Step 1 has no Back: Skip takes the full row instead of
@@ -20122,67 +20231,68 @@ class MainActivity : AppCompatActivity() {
                     ?: tourStepIndex
             firstRunTourTarget(originalIndex)
         }
-        when (target) {
+        val targetView: View? = when (target) {
             TourTarget.CHAT_ROUTE -> {
                 showTab(DeckTab.CHAT)
-                routeChip?.let { highlightTourTarget(it) }
+                routeChip
             }
             TourTarget.CHAT_NO_VPN -> {
                 showTab(DeckTab.CHAT)
-                chatNoVpnRow?.let { highlightTourTarget(it) }
+                chatNoVpnRow
             }
             TourTarget.ACCOUNTS_LIST -> {
                 openHub(HubFilter.ALL)
-                hubListView?.let { highlightTourTarget(it) }
+                hubListView
             }
             TourTarget.ADD_ACCOUNT -> {
                 openHub(HubFilter.ALL)
-                addAccountBtn?.let { highlightTourTarget(it) }
+                addAccountBtn
             }
             TourTarget.DECISION_CHIPS -> {
                 openHub(HubFilter.ALL)
-                hubChipsRow?.let { highlightTourTarget(it) }
+                hubChipsRow
             }
             TourTarget.PROJECTS -> {
                 showTab(DeckTab.PROJECTS)
-                projectsPage?.let { highlightTourTarget(it) }
+                projectsPage
             }
             TourTarget.ROOM -> {
                 showTab(DeckTab.ROOM)
-                roomPageHost?.let { highlightTourTarget(it) }
+                roomPageHost
             }
             TourTarget.SETTINGS -> {
                 showTab(DeckTab.SETTINGS)
-                settingsPage?.let { highlightTourTarget(it) }
+                settingsPage
             }
             TourTarget.SETTINGS_KEEPALIVE -> {
                 showTab(DeckTab.SETTINGS)
                 // Switch-nya sendiri, bukan seluruh halaman
                 // Setelan; halaman hanya fallback bila switch
                 // belum terbangun.
-                val target = keepAliveSwitch ?: settingsPage
-                target?.let { highlightTourTarget(it) }
-                // Switch bisa di bawah lipatan scroll Setelan:
-                // gulir sampai terlihat, sorotan di luar layar
-                // sama saja tidak menunjuk apa-apa.
-                keepAliveSwitch?.post {
-                    keepAliveSwitch?.requestRectangleOnScreen(
-                        android.graphics.Rect(
-                            0, 0,
-                            keepAliveSwitch?.width ?: 0,
-                            keepAliveSwitch?.height ?: 0
-                        ),
-                        false
-                    )
-                }
+                keepAliveSwitch ?: settingsPage
             }
             TourTarget.PRIVACY_VPN -> {
                 showTab(DeckTab.PRIVACY)
-                highlightTourTarget(vpnSwitch)
+                vpnSwitch
             }
             TourTarget.PRIVACY_ROUTE -> {
                 showTab(DeckTab.PRIVACY)
-                routeCard?.let { highlightTourTarget(it) }
+                routeCard
+            }
+        }
+        targetView?.let { highlightTourTarget(it) }
+        // Kartu tidak boleh menutupi targetnya: sesudah tab
+        // berpindah + layout, ukur rect target dan taruh kartu
+        // di sisi yang tidak menutupinya, lalu gulir target
+        // masuk pita layar yang bebas kartu.
+        val generationAtPost = tourGeneration
+        overlay.post {
+            // Langkah bisa sudah berpindah sebelum post jalan:
+            // jangan posisikan kartu untuk target langkah lama.
+            if (tourOverlay === overlay &&
+                tourGeneration == generationAtPost
+            ) {
+                positionTourCard(cardView, targetView, generationAtPost)
             }
         }
         tourOverlay?.bringToFront()
@@ -20198,13 +20308,273 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Taruh kartu tour tidak menutupi [targetView]:
+     * landscape = panel kiri/kanan selebar maks 45% overlay,
+     * portrait/sempit = atas/bawah setinggi maks 45% overlay
+     * (isi di-scroll). Target setinggi/selebar halaman:
+     * digulir ke awal dan kartu di sisi berlawanan bagian
+     * yang terlihat. Sesudah scroll, target diukur ulang dan
+     * kartu diposisikan sekali lagi bila perlu (penjaga
+     * generasi langkah di setiap post).
+     */
+    private fun positionTourCard(
+        card: TourCard,
+        targetView: View?,
+        generation: Int,
+        remeasured: Boolean = false
+    ) {
+        val overlay = tourOverlay ?: return
+        if (tourGeneration != generation) return
+        val container = card.container
+        if (overlay.width <= 0 || overlay.height <= 0) return
+        if (targetView == null) {
+            applyTourCardLayout(
+                card,
+                tourCardLayout(
+                    overlay.width, overlay.height,
+                    0, 0, 0, 0, 0,
+                    dp(12), dp(280), dp(560)
+                )
+            )
+            return
+        }
+        // Halaman/daftar penuh: mulai dari atas supaya isi yang
+        // disebut teks langkah terlihat; posisi asli dicatat
+        // untuk dipulihkan saat tour selesai.
+        if (!remeasured) {
+            when (targetView) {
+                is ScrollView -> {
+                    captureTourScroll(targetView)
+                    targetView.scrollTo(0, 0)
+                }
+                is ListView -> {
+                    captureTourScroll(targetView)
+                    targetView.setSelection(0)
+                }
+            }
+        }
+        val overlayLocation = IntArray(2)
+        overlay.getLocationOnScreen(overlayLocation)
+        val targetLocation = IntArray(2)
+        targetView.getLocationOnScreen(targetLocation)
+        val targetLeft = targetLocation[0] - overlayLocation[0]
+        val targetTop = targetLocation[1] - overlayLocation[1]
+        val targetRight = targetLeft + targetView.width
+        val targetBottom = targetTop + targetView.height
+        // Lebar + cap tinggi dari tata letak murni (diukur
+        // dengan tinggi kartu sementara 0; sisi atas/bawah
+        // dihitung ulang sesudah kartu terukur di bawah).
+        val provisional = tourCardLayout(
+            overlay.width, overlay.height,
+            targetLeft, targetTop, targetRight, targetBottom,
+            cardHeight = 0,
+            marginPx = dp(12),
+            minCardWidthPx = dp(280),
+            maxCardWidthPx = if (overlay.width > overlay.height) {
+                dp(420)
+            } else {
+                dp(560)
+            }
+        )
+        // Cap isi: tinggi kartu maks dikurangi chrome kartu
+        // (progres + tombol + padding); isi lebih panjang
+        // di-scroll di dalam kartu.
+        val bodyCap = (provisional.maxCardHeight - dp(230))
+            .coerceAtLeast(dp(72))
+        // Ukur isi pada lebar kartu langkah ini (lebar berubah
+        // landscape/portrait, tinggi isi ikut berubah), lalu
+        // kunci tinggi scroll ke min(isi, cap) supaya kartu
+        // tidak pernah mendorong tombol keluar overlay.
+        val bodyChild = card.bodyScroll.getChildAt(0)
+        val contentHeight = if (bodyChild != null) {
+            bodyChild.measure(
+                View.MeasureSpec.makeMeasureSpec(
+                    (provisional.cardWidth - dp(40))
+                        .coerceAtLeast(0),
+                    View.MeasureSpec.EXACTLY
+                ),
+                View.MeasureSpec.makeMeasureSpec(
+                    0, View.MeasureSpec.UNSPECIFIED
+                )
+            )
+            bodyChild.measuredHeight
+        } else {
+            0
+        }
+        val bodyParams = card.bodyScroll.layoutParams
+        val bodyTarget = minOf(contentHeight, bodyCap)
+        if (bodyParams.height != bodyTarget) {
+            bodyParams.height = bodyTarget
+            card.bodyScroll.layoutParams = bodyParams
+        }
+        container.measure(
+            View.MeasureSpec.makeMeasureSpec(
+                provisional.cardWidth, View.MeasureSpec.EXACTLY
+            ),
+            View.MeasureSpec.makeMeasureSpec(
+                0, View.MeasureSpec.UNSPECIFIED
+            )
+        )
+        val layout = tourCardLayout(
+            overlay.width, overlay.height,
+            targetLeft, targetTop, targetRight, targetBottom,
+            cardHeight = container.measuredHeight,
+            marginPx = dp(12),
+            minCardWidthPx = dp(280),
+            maxCardWidthPx = if (overlay.width > overlay.height) {
+                dp(420)
+            } else {
+                dp(560)
+            }
+        )
+        applyTourCardLayout(card, layout)
+        if (remeasured) return
+        // Gulir target masuk pita bebas kartu, lalu ukur ulang:
+        // rect target berubah sesudah scroll, jadi posisi kartu
+        // diverifikasi sekali lagi dengan rect yang baru.
+        val occupied = minOf(
+            container.measuredHeight, layout.maxCardHeight
+        ) + dp(20)
+        overlay.post {
+            if (tourOverlay !== overlay ||
+                tourGeneration != generation
+            ) {
+                return@post
+            }
+            val scrolled = scrollTourTargetIntoBand(
+                targetView, layout.placement, occupied,
+                overlayLocation
+            )
+            if (scrolled) {
+                overlay.post {
+                    if (tourOverlay === overlay &&
+                        tourGeneration == generation
+                    ) {
+                        positionTourCard(
+                            card, targetView, generation,
+                            remeasured = true
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyTourCardLayout(
+        card: TourCard,
+        layout: TourCardLayout
+    ) {
+        val params = card.container.layoutParams
+            as FrameLayout.LayoutParams
+        params.width = layout.cardWidth
+        params.gravity = when (layout.placement) {
+            TourCardPlacement.TOP ->
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            TourCardPlacement.BOTTOM ->
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            // LEFT/RIGHT absolut (bukan START/END): sisi
+            // berlawanan target tidak boleh berbalik di RTL.
+            TourCardPlacement.LEFT ->
+                Gravity.LEFT or Gravity.CENTER_VERTICAL
+            TourCardPlacement.RIGHT ->
+                Gravity.RIGHT or Gravity.CENTER_VERTICAL
+        }
+        card.container.layoutParams = params
+    }
+
+    /** Catat posisi scroll asli sebelum tour menggesernya. */
+    private fun captureTourScroll(view: View) {
+        if (tourScrollRestore.containsKey(view)) return
+        tourScrollRestore[view] = when (view) {
+            is ListView -> {
+                val first = view.firstVisiblePosition
+                val offset = view.getChildAt(0)?.top ?: 0
+                first to offset
+            }
+            else -> view.scrollX to view.scrollY
+        }
+    }
+
+    /** Pulihkan scroll yang digeser tour (sekali, saat selesai). */
+    private fun restoreTourScroll() {
+        for ((view, position) in tourScrollRestore) {
+            when (view) {
+                is ListView -> view.setSelectionFromTop(
+                    position.first, position.second
+                )
+                else -> view.scrollTo(position.first, position.second)
+            }
+        }
+        tourScrollRestore.clear()
+    }
+
+    /**
+     * Gulir target masuk pita bebas kartu (atas/bawah saja;
+     * panel samping tidak menutup lebar penuh). True bila
+     * benar-benar digeser.
+     */
+    private fun scrollTourTargetIntoBand(
+        targetView: View,
+        placement: TourCardPlacement,
+        occupied: Int,
+        overlayLocation: IntArray
+    ): Boolean {
+        val overlay = tourOverlay ?: return false
+        if (placement == TourCardPlacement.LEFT ||
+            placement == TourCardPlacement.RIGHT
+        ) {
+            return false
+        }
+        // Target halaman penuh sudah digulir ke atas di
+        // positionTourCard; tidak ada yang perlu digeser lagi.
+        if (targetView is ScrollView || targetView is ListView) {
+            return false
+        }
+        var ancestor: ViewParent? = targetView.parent
+        var scrollView: ScrollView? = null
+        while (ancestor != null) {
+            if (ancestor is ScrollView) {
+                scrollView = ancestor
+                break
+            }
+            ancestor = (ancestor as? View)?.parent
+        }
+        val scroller = scrollView ?: return false
+        val targetLocation = IntArray(2)
+        targetView.getLocationOnScreen(targetLocation)
+        val targetTop = targetLocation[1] - overlayLocation[1]
+        val targetBottom = targetTop + targetView.height
+        val bandTop = if (placement == TourCardPlacement.TOP) {
+            occupied
+        } else {
+            0
+        }
+        val bandBottom = if (placement == TourCardPlacement.BOTTOM) {
+            overlay.height - occupied
+        } else {
+            overlay.height
+        }
+        val delta = tourScrollDelta(
+            targetTop, targetBottom, bandTop, bandBottom
+        )
+        if (delta == 0) return false
+        captureTourScroll(scroller)
+        scroller.scrollTo(
+            0, (scroller.scrollY + delta).coerceAtLeast(0)
+        )
+        return true
+    }
+
     private fun clearTourHighlight() {
         tourHighlighted?.let { (view, bg) -> view.background = bg }
         tourHighlighted = null
     }
 
     private fun finishTour() {
+        tourGeneration++
         clearTourHighlight()
+        restoreTourScroll()
         tourOverlay?.let { (it.parent as? ViewGroup)?.removeView(it) }
         tourOverlay = null
         tourStepIndices = null
@@ -20274,6 +20644,28 @@ class MainActivity : AppCompatActivity() {
             }
             if (isPopup) popupNavigated = true
             if (url.scheme != "http" && url.scheme != "https") {
+                // Dokumen Space (iframe blob: muse.ai /
+                // metaaiusercontent), about:blank/srcdoc, dan
+                // data: hanya boleh sebagai SUBFRAME — tidak
+                // pernah frame utama/popup, dan tidak saat rute
+                // terblokir (fail-closed: tidak ada dokumen
+                // baru yang dimuat selagi IP belum terbukti).
+                // Bentuk lain ditolak di tempat, tidak dilempar
+                // ke browser sistem. Desktop extlink.rs lebih
+                // longgar (tidak membedakan frame); Android
+                // sengaja lebih ketat, lihat ExternalLinks.
+                if (ExternalLinks.isEmbeddedDocumentScheme(
+                        url.scheme
+                    )
+                ) {
+                    return routeTrafficBlocked() ||
+                        !ExternalLinks.allowInAppDocument(
+                            url.toString(),
+                            isMainFrame =
+                                request?.isForMainFrame != false,
+                            isPopup = isPopup
+                        )
+                }
                 // Deep-link intent:// (mis. ajakan buka aplikasi Muse)
                 // jangan lempar keluar: sesi akun harus tetap di sini.
                 if (url.scheme == "intent") return true
@@ -24324,7 +24716,9 @@ class MainActivity : AppCompatActivity() {
     private fun cookieDialog(account: Account) {
         val count = store.loadAccountCookies(account.id).size
         val choices = mutableListOf(
-            s("Impor / perbarui cookie", "Import / replace cookies")
+            s("Impor / perbarui cookie", "Import / replace cookies"),
+            s("Ekspor file sesi", "Export session file"),
+            s("Impor file sesi", "Import session file")
         )
         if (count > 0) {
             choices.add(s("Hapus cookie tersimpan", "Delete stored cookies"))
@@ -24339,6 +24733,10 @@ class MainActivity : AppCompatActivity() {
                     "terenkripsi (Android Keystore), hanya disuntikkan " +
                     "ke WebView akun ini untuk muse.ai, tidak pernah " +
                     "ditampilkan/dilog, dan bisa dihapus kapan saja. " +
+                    "Ekspor file sesi membuat file terenkripsi kata " +
+                    "sandi yang juga setara kunci masuk: jangan " +
+                    "pernah bagikan file atau kata sandinya, dan " +
+                    "kata sandi yang lupa tidak bisa dipulihkan. " +
                     "Saat ini: $count cookie tersimpan.",
                 "Session cookies are equivalent to a sign-in key for " +
                     "account ${account.name}. Only import your own " +
@@ -24347,13 +24745,27 @@ class MainActivity : AppCompatActivity() {
                     "they are stored encrypted (Android Keystore), " +
                     "injected only into this account's WebView for " +
                     "muse.ai, never displayed or logged, and can be " +
-                    "deleted anytime. Currently: $count cookies stored."
+                    "deleted anytime. Exporting a session file " +
+                    "creates a password-encrypted file that is also " +
+                    "equivalent to a sign-in key: never share the " +
+                    "file or its password, and a forgotten password " +
+                    "cannot be recovered. " +
+                    "Currently: $count cookies stored."
             ),
             choices = choices,
             negativeLabel = s("Tutup", "Close")
         ) { which ->
+            // Semua operasi cookie butuh akun bangun (paritas
+            // desktop ensure_account_awake): akun tidur tidak
+            // punya WebView untuk disuntik/dibaca/dibersihkan.
+            if (sessionAccountGate(account.id) == null) {
+                sessionGateFailed(account.id)
+                return@choiceDialog
+            }
             when (which) {
                 0 -> cookieImportDialog(account)
+                1 -> sessionExportDialog(account)
+                2 -> sessionImportStart(account)
                 else -> {
                     store.deleteAccountCookies(account.id)
                     AppLog.log("cookies_deleted")
@@ -24427,7 +24839,6 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-
     /** Impor cookie; false bila ditolak parser (dialog tetap terbuka). */
     private fun importCookies(account: Account, rawText: String): Boolean {
         val cookies = try {
@@ -24453,7 +24864,9 @@ class MainActivity : AppCompatActivity() {
                                 "encrypted for this account."
                         )
                     )
-                    if (account.id == activeAccountId && !vpnState.blocked) {
+                    if (account.id == activeAccountId &&
+                        !routeTrafficBlocked()
+                    ) {
                         activeWebView()?.reload()
                     }
                 }
@@ -24467,6 +24880,1209 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return true
+    }
+
+    // ---------- Ekspor/impor file sesi terenkripsi ----------
+    // File + kata sandinya setara kunci masuk akun. Isi file
+    // terenkripsi hanya hidup di memori selama pemilih SAF
+    // terbuka; tidak pernah ditulis ke penyimpanan aplikasi,
+    // log, atau UI. Format: SessionTransfer.kt.
+
+    private fun sessionPasswordField(hintText: String): EditText =
+        EditText(this).apply {
+            hint = hintText
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSingleLine = true
+        }
+
+    private fun sessionErrorLabel(): TextView =
+        label("", 14f, color = danger).apply {
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
+        }
+
+    private fun showSessionError(errorLabel: TextView, message: String) {
+        errorLabel.text = message
+        errorLabel.visibility = View.VISIBLE
+    }
+
+    private fun sessionTransferErrorMessage(
+        e: SessionTransferException
+    ): String = when (e.error) {
+        SessionTransferError.PASSWORD_TOO_SHORT -> s(
+            "Kata sandi minimal 12 karakter.",
+            "The password must be at least 12 characters."
+        )
+        SessionTransferError.PASSWORD_TOO_LONG -> s(
+            "Kata sandi terlalu panjang (maks 1024 karakter).",
+            "The password is too long (max 1024 characters)."
+        )
+        SessionTransferError.FILE_TOO_LARGE -> s(
+            "File sesi terlalu besar (maks 256 KB). " +
+                "Tidak ada yang diubah.",
+            "The session file is too large (max 256 KB). " +
+                "Nothing was changed."
+        )
+        SessionTransferError.INVALID_FILE -> s(
+            "File ini bukan file sesi Muse Deck yang valid, " +
+                "atau isinya rusak. Tidak ada yang diubah.",
+            "This is not a valid Muse Deck session file, or " +
+                "it is damaged. Nothing was changed."
+        )
+        SessionTransferError.WRONG_PASSWORD_OR_DAMAGED -> s(
+            "Kata sandi salah, atau file sesi rusak/diutak-atik. " +
+                "Tidak ada yang diubah.",
+            "Wrong password, or the session file is " +
+                "damaged/tampered with. Nothing was changed."
+        )
+        SessionTransferError.TOO_MANY_COOKIES -> s(
+            "Terlalu banyak cookie sesi hidup untuk satu file " +
+                "sesi (maks 64). Tidak ada yang ditulis.",
+            "Too many live session cookies for one session " +
+                "file (max 64). Nothing was written."
+        )
+        SessionTransferError.NO_VALID_COOKIES -> s(
+            "Tidak ada cookie sesi yang masih berlaku di file " +
+                "ini (mungkin semua sudah kedaluwarsa). " +
+                "Tidak ada yang diubah.",
+            "No still-valid session cookies in this file " +
+                "(they may all have expired). Nothing was changed."
+        )
+    }
+
+    /**
+     * Gerbang akun file sesi, paritas desktop
+     * (ensure_account_awake): akun harus ada dan bangun.
+     * Akun tidur tidak punya WebView hidup, jadi ekspornya
+     * hanya salinan basi dan impornya tidak bisa disuntik —
+     * gagal sebelum menyentuh apa pun, dengan obatnya disebut.
+     */
+    private fun sessionAccountGate(accountId: String): Account? =
+        accounts.firstOrNull { it.id == accountId }
+            ?.takeIf { !it.sleeping }
+
+    private fun sessionGateFailed(accountId: String) {
+        val account = accounts.firstOrNull { it.id == accountId }
+        if (account == null) {
+            toast(
+                s(
+                    "Akunnya sudah tidak ada. Tidak ada yang diubah.",
+                    "That account is gone. Nothing was changed."
+                )
+            )
+        } else {
+            errorDialog(
+                s("Akun sedang tidur", "Account is sleeping"),
+                s(
+                    "Akun ${account.name} sedang tidur. " +
+                        "Bangunkan dulu (nyalakan di daftar Akun), " +
+                        "lalu coba lagi. Tidak ada yang diubah.",
+                    "Account ${account.name} is sleeping. Wake " +
+                        "it first (turn it On in the Accounts " +
+                        "list), then try again. Nothing was changed."
+                )
+            )
+        }
+    }
+
+    /**
+     * Query cookie hidup akun ini: muse.ai, www, dan api,
+     * masing-masing path / dan /chat (cookie ber-path sempit
+     * hanya terlihat dari URL di bawah path-nya). Tanpa profil
+     * terpisah, jar global hanya milik akun aktif — akun lain
+     * tidak pernah membaca/menyentuh cookie akun aktif.
+     */
+    private fun liveCookieQueries(
+        accountId: String
+    ): List<Pair<String, String?>> {
+        if (!multiProfileSupported &&
+            accountId != activeAccountId
+        ) {
+            return emptyList()
+        }
+        val hosts = listOf("muse.ai", "www.muse.ai", "api.muse.ai")
+        val paths = listOf("/", "/chat")
+        return hosts.flatMap { host ->
+            paths.map { path ->
+                host to cookieHeader(accountId, "https://$host$path")
+            }
+        }
+    }
+
+    /**
+     * Kumpulkan cookie akun ini saja: cookie hidup dari profil
+     * WebView akun ini digabung cookie tersimpan terenkripsi
+     * (atribut tersimpan menang, nilai hidup memperbarui).
+     */
+    private fun sessionExportDialog(account: Account) {
+        val fresh = sessionAccountGate(account.id)
+        if (fresh == null) {
+            sessionGateFailed(account.id)
+            return
+        }
+        val generation = ++sessionWorkGeneration
+        val queries = liveCookieQueries(fresh.id)
+        io.execute {
+            val cookies = try {
+                mergeSessionCookies(
+                    liveSessionCookies(queries),
+                    store.loadAccountCookies(fresh.id)
+                )
+            } catch (e: SessionTransferException) {
+                // Cookie hidup di atas batas kanonik: error,
+                // bukan dipotong diam-diam.
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed &&
+                        generation == sessionWorkGeneration
+                    ) {
+                        errorDialog(
+                            s(
+                                "Terlalu banyak cookie sesi",
+                                "Too many session cookies"
+                            ),
+                            sessionTransferErrorMessage(e)
+                        )
+                    }
+                }
+                return@execute
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed ||
+                    generation != sessionWorkGeneration
+                ) {
+                    return@runOnUiThread
+                }
+                val current = sessionAccountGate(fresh.id)
+                if (current == null) {
+                    sessionGateFailed(fresh.id)
+                    return@runOnUiThread
+                }
+                if (cookies.isEmpty()) {
+                    errorDialog(
+                        s(
+                            "Belum ada sesi untuk diekspor",
+                            "No session to export yet"
+                        ),
+                        s(
+                            "Belum ada cookie sesi untuk akun " +
+                                "${current.name}. Masuk dulu ke Muse " +
+                                "di akun ini, lalu coba ekspor lagi.",
+                            "There are no session cookies for " +
+                                "account ${current.name} yet. Sign in " +
+                                "to Muse in this account first, then " +
+                                "export again."
+                        )
+                    )
+                    return@runOnUiThread
+                }
+                showSessionExportPasswordDialog(
+                    current, cookies, generation
+                )
+            }
+        }
+    }
+
+    private fun showSessionExportPasswordDialog(
+        account: Account,
+        cookies: List<ImportedCookie>,
+        generation: Int
+    ) {
+        val passwordInput = sessionPasswordField(
+            s(
+                "Kata sandi file (min. 12 karakter)",
+                "File password (min. 12 characters)"
+            )
+        )
+        val confirmInput = sessionPasswordField(
+            s("Ulangi kata sandi", "Repeat the password")
+        )
+        val errorLabel = sessionErrorLabel()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(
+                label(
+                    s(
+                        "${cookies.size} cookie sesi akun " +
+                            "${account.name} akan disimpan sebagai " +
+                            "file terenkripsi kata sandi. File ini " +
+                            "setara kunci masuk akun: siapa pun " +
+                            "dengan file + kata sandinya bisa masuk " +
+                            "sebagai kamu. Jangan pernah bagikan " +
+                            "keduanya. Kata sandi minimal 12 " +
+                            "karakter; kata sandi yang lupa tidak " +
+                            "bisa dipulihkan — file-nya jadi tidak " +
+                            "bisa dibuka sama sekali. Catatan jujur: " +
+                            "Android tidak memberi atribut cookie " +
+                            "hidup, jadi atribut cookie yang hanya " +
+                            "ada di sesi hidup adalah perkiraan " +
+                            "(host yang ditanya, path /) dan cookie " +
+                            "ber-path sempit bisa terlewat; cookie " +
+                            "tersimpan membawa atribut aslinya.",
+                        "${cookies.size} session cookies for " +
+                            "account ${account.name} will be saved " +
+                            "as a password-encrypted file. This " +
+                            "file is equivalent to a sign-in key: " +
+                            "anyone with the file + its password " +
+                            "can sign in as you. Never share " +
+                            "either. The password needs at least " +
+                            "12 characters; a forgotten password " +
+                            "cannot be recovered — the file becomes " +
+                            "impossible to open. Honest note: " +
+                            "Android does not expose live cookie " +
+                            "attributes, so attributes of cookies " +
+                            "that only exist in the live session " +
+                            "are approximated (queried host, " +
+                            "path /) and path-scoped cookies may " +
+                            "be missed; stored cookies carry " +
+                            "their real attributes."
+                    ),
+                    14f, color = inkSecondary
+                )
+            )
+            addView(passwordInput)
+            addView(confirmInput)
+            addView(errorLabel)
+        }
+        var working = false
+        fun cancelWork() {
+            // Batal sungguhan: generasi naik, hasil PBKDF2 yang
+            // sedang jalan tidak akan membuka pemilih file.
+            sessionWorkGeneration++
+            passwordInput.text.clear()
+            confirmInput.text.clear()
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(s("Ekspor file sesi", "Export session file"))
+            .setView(container)
+            .setPositiveButton(
+                s("Ekspor file sesi", "Export session file"), null
+            )
+            .setNegativeButton(s("Batal", "Cancel")) { _, _ ->
+                cancelWork()
+            }
+            .create()
+        dialog.setOnCancelListener { cancelWork() }
+        dialog.setOnShowListener {
+            val positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            positive.setOnClickListener {
+                if (working) return@setOnClickListener
+                val password = passwordInput.text.toString()
+                val codePoints =
+                    sessionPasswordCodePointCount(password)
+                if (codePoints < SESSION_PASSWORD_MIN_LENGTH) {
+                    showSessionError(
+                        errorLabel,
+                        s(
+                            "Kata sandi minimal 12 karakter.",
+                            "The password must be at least " +
+                                "12 characters."
+                        )
+                    )
+                    return@setOnClickListener
+                }
+                if (codePoints > 1024) {
+                    showSessionError(
+                        errorLabel,
+                        s(
+                            "Kata sandi terlalu panjang " +
+                                "(maks 1024 karakter).",
+                            "The password is too long " +
+                                "(max 1024 characters)."
+                        )
+                    )
+                    return@setOnClickListener
+                }
+                if (password != confirmInput.text.toString()) {
+                    showSessionError(
+                        errorLabel,
+                        s(
+                            "Kata sandi dan ulangannya tidak sama.",
+                            "The password and its repeat do not match."
+                        )
+                    )
+                    return@setOnClickListener
+                }
+                if (sessionAccountGate(account.id) == null) {
+                    sessionGateFailed(account.id)
+                    return@setOnClickListener
+                }
+                errorLabel.visibility = View.GONE
+                working = true
+                positive.isEnabled = false
+                passwordInput.isEnabled = false
+                confirmInput.isEnabled = false
+                // Salinan milik tugas: pembatalan tidak menolkan
+                // byte yang sedang dipakai PBKDF2.
+                val passwordChars = password.toCharArray()
+                io.execute {
+                    try {
+                        val content = encryptSessionFile(
+                            account.name, cookies, passwordChars
+                        )
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed ||
+                                generation != sessionWorkGeneration
+                            ) {
+                                // Dibatalkan selagi PBKDF2 jalan:
+                                // tidak ada pemilih file, tidak
+                                // ada file.
+                                return@runOnUiThread
+                            }
+                            if (sessionAccountGate(account.id) ==
+                                null
+                            ) {
+                                dialog.dismiss()
+                                sessionGateFailed(account.id)
+                                return@runOnUiThread
+                            }
+                            passwordInput.text.clear()
+                            confirmInput.text.clear()
+                            pendingSessionExportContent = content
+                            pendingSessionExportCount = cookies.size
+                            pendingSessionExportAccountId = account.id
+                            dialog.dismiss()
+                            try {
+                                sessionExportLauncher.launch(
+                                    sessionExportFileName()
+                                )
+                            } catch (e: Exception) {
+                                pendingSessionExportContent = null
+                                pendingSessionExportCount = 0
+                                pendingSessionExportAccountId = null
+                                toast(
+                                    s(
+                                        "Pemilih file tidak bisa dibuka. " +
+                                            "Ekspor dibatalkan.",
+                                        "The file picker could not be " +
+                                            "opened. Export cancelled."
+                                    )
+                                )
+                            }
+                        }
+                    } catch (e: SessionTransferException) {
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed ||
+                                generation != sessionWorkGeneration
+                            ) {
+                                return@runOnUiThread
+                            }
+                            working = false
+                            positive.isEnabled = true
+                            passwordInput.isEnabled = true
+                            confirmInput.isEnabled = true
+                            showSessionError(
+                                errorLabel,
+                                sessionTransferErrorMessage(e)
+                            )
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed ||
+                                generation != sessionWorkGeneration
+                            ) {
+                                return@runOnUiThread
+                            }
+                            working = false
+                            positive.isEnabled = true
+                            passwordInput.isEnabled = true
+                            confirmInput.isEnabled = true
+                            showSessionError(
+                                errorLabel,
+                                s(
+                                    "Ekspor gagal. Coba lagi.",
+                                    "Export failed. Try again."
+                                )
+                            )
+                        }
+                    } finally {
+                        passwordChars.fill('\u0000')
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    /** Hasil pemilih SAF ekspor: tulis file terenkripsi pilihan pengguna. */
+    private fun onSessionExportPicked(uri: Uri?) {
+        val content = pendingSessionExportContent
+        val count = pendingSessionExportCount
+        val accountId = pendingSessionExportAccountId
+        pendingSessionExportContent = null
+        pendingSessionExportCount = 0
+        pendingSessionExportAccountId = null
+        if (uri == null) {
+            if (content != null) {
+                toast(
+                    s(
+                        "Ekspor file sesi dibatalkan.",
+                        "Session file export cancelled."
+                    )
+                )
+            }
+            return
+        }
+        if (content == null || accountId == null) {
+            // Proses mati selagi pemilih terbuka: isi terenkripsi
+            // hanya di memori, jadi jujur minta ulangi.
+            toast(
+                s(
+                    "Ekspor terputus. Coba ekspor lagi.",
+                    "The export was interrupted. Please export again."
+                )
+            )
+            return
+        }
+        // Akun bisa tidur/terhapus selagi pemilih terbuka:
+        // periksa lagi sebelum menulis apa pun.
+        if (sessionAccountGate(accountId) == null) {
+            // File pilihan tidak dihapus: bisa jadi file lama
+            // pengguna yang dipilih untuk ditimpa.
+            sessionGateFailed(accountId)
+            return
+        }
+        io.execute {
+            // Pemeriksaan keberadaan di dalam tugas async juga,
+            // tepat sebelum menulis.
+            val stillThere = try {
+                accounts.any { it.id == accountId && !it.sleeping }
+            } catch (e: Exception) {
+                false
+            }
+            if (!stillThere) {
+                runOnUiThread { sessionGateFailed(accountId) }
+                return@execute
+            }
+            try {
+                val stream = contentResolver.openOutputStream(uri, "wt")
+                    ?: error("output stream unavailable")
+                stream.use {
+                    it.write(content.toByteArray(Charsets.UTF_8))
+                }
+                AppLog.log("session_exported")
+                runOnUiThread {
+                    toast(
+                        s(
+                            "File sesi terenkripsi tersimpan " +
+                                "($count cookie). Jangan pernah " +
+                                "bagikan file atau kata sandinya.",
+                            "Encrypted session file saved " +
+                                "($count cookies). Never share the " +
+                                "file or its password."
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                // Tulis gagal: hapus file parsial bila bisa,
+                // jangan tinggalkan file sesi setengah jadi.
+                val deleted = deletePickedSessionFile(uri)
+                AppLog.log("session_export_failed")
+                runOnUiThread {
+                    errorDialog(
+                        s(
+                            "Gagal menyimpan file sesi",
+                            "Could not save the session file"
+                        ),
+                        s(
+                            "File tidak bisa ditulis ke lokasi " +
+                                "pilihanmu." +
+                                if (deleted) {
+                                    " File parsialnya sudah dihapus."
+                                } else {
+                                    ""
+                                } +
+                                " Coba lokasi lain.",
+                            "The file could not be written to " +
+                                "the location you picked." +
+                                if (deleted) {
+                                    " The partial file was deleted."
+                                } else {
+                                    ""
+                                } +
+                                " Try another location."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /** Hapus dokumen SAF pilihan pengguna; true bila terhapus. */
+    private fun deletePickedSessionFile(uri: Uri): Boolean = try {
+        DocumentsContract.deleteDocument(contentResolver, uri)
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun sessionImportStart(account: Account) {
+        if (sessionAccountGate(account.id) == null) {
+            sessionGateFailed(account.id)
+            return
+        }
+        sessionWorkGeneration++
+        pendingSessionImportAccountId = account.id
+        try {
+            sessionImportLauncher.launch(arrayOf("*/*"))
+        } catch (e: Exception) {
+            pendingSessionImportAccountId = null
+            toast(
+                s(
+                    "Pemilih file tidak bisa dibuka. Impor dibatalkan.",
+                    "The file picker could not be opened. " +
+                        "Import cancelled."
+                )
+            )
+        }
+    }
+
+    /** Hasil pemilih SAF impor: baca terbatas, lalu tanya kata sandi. */
+    private fun onSessionImportPicked(uri: Uri?) {
+        val accountId = pendingSessionImportAccountId
+        pendingSessionImportAccountId = null
+        if (uri == null) {
+            if (accountId != null) {
+                toast(
+                    s(
+                        "Impor file sesi dibatalkan.",
+                        "Session file import cancelled."
+                    )
+                )
+            }
+            return
+        }
+        val account = accountId?.let { sessionAccountGate(it) }
+        if (account == null) {
+            if (accountId != null) {
+                sessionGateFailed(accountId)
+            } else {
+                toast(
+                    s(
+                        "Impor terputus. Coba impor lagi dari menu akun.",
+                        "The import was interrupted. Import again " +
+                            "from the account menu."
+                    )
+                )
+            }
+            return
+        }
+        val generation = sessionWorkGeneration
+        io.execute {
+            try {
+                val bytes = contentResolver.openInputStream(uri)
+                    ?.use { input ->
+                        // Baca terbatas: file raksasa ditolak tanpa
+                        // dimuat seluruhnya ke memori dulu.
+                        val buffer =
+                            ByteArray(MAX_SESSION_FILE_BYTES + 1)
+                        var count = 0
+                        while (count < buffer.size) {
+                            val read = input.read(
+                                buffer, count, buffer.size - count
+                            )
+                            if (read < 0) break
+                            count += read
+                        }
+                        buffer.copyOf(count)
+                    } ?: error("input stream unavailable")
+                runOnUiThread {
+                    if (isFinishing || isDestroyed ||
+                        generation != sessionWorkGeneration
+                    ) {
+                        bytes.fill(0)
+                        return@runOnUiThread
+                    }
+                    if (bytes.isEmpty()) {
+                        bytes.fill(0)
+                        errorDialog(
+                            s(
+                                "File sesi kosong",
+                                "Session file is empty"
+                            ),
+                            s(
+                                "File yang dipilih kosong (0 byte), " +
+                                    "jadi bukan file sesi Muse Deck. " +
+                                    "Tidak ada yang diubah.",
+                                "The picked file is empty (0 bytes), " +
+                                    "so it is not a Muse Deck session " +
+                                    "file. Nothing was changed."
+                            )
+                        )
+                        return@runOnUiThread
+                    }
+                    if (bytes.size > MAX_SESSION_FILE_BYTES) {
+                        bytes.fill(0)
+                        errorDialog(
+                            s(
+                                "File sesi terlalu besar",
+                                "Session file too large"
+                            ),
+                            s(
+                                "File sesi terlalu besar (maks " +
+                                    "256 KB). Tidak ada yang diubah.",
+                                "The session file is too large " +
+                                    "(max 256 KB). Nothing was changed."
+                            )
+                        )
+                        return@runOnUiThread
+                    }
+                    val current = sessionAccountGate(account.id)
+                    if (current == null) {
+                        bytes.fill(0)
+                        sessionGateFailed(account.id)
+                        return@runOnUiThread
+                    }
+                    showSessionImportPasswordDialog(
+                        current, bytes, generation
+                    )
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    errorDialog(
+                        s(
+                            "Gagal membuka file sesi",
+                            "Could not open the session file"
+                        ),
+                        s(
+                            "File tidak bisa dibaca. Tidak ada " +
+                                "yang diubah.",
+                            "The file could not be read. " +
+                                "Nothing was changed."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun showSessionImportPasswordDialog(
+        account: Account,
+        bytes: ByteArray,
+        generation: Int
+    ) {
+        val passwordInput = sessionPasswordField(
+            s("Kata sandi file sesi", "Session file password")
+        )
+        val errorLabel = sessionErrorLabel()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(
+                label(
+                    s(
+                        "File sesi setara kunci masuk akun: hanya " +
+                            "impor file akunmu sendiri, dan jangan " +
+                            "pernah bagikan file atau kata " +
+                            "sandinya. Mengimpor menggantikan " +
+                            "cookie tersimpan akun ${account.name} " +
+                            "dan menyuntikkannya hanya ke akun " +
+                            "ini. Masukkan kata sandi yang dibuat " +
+                            "saat ekspor (min. 12 karakter); kata " +
+                            "sandi yang lupa tidak bisa dipulihkan.",
+                        "A session file is equivalent to a " +
+                            "sign-in key: only import your own " +
+                            "account's file, and never share the " +
+                            "file or its password. Importing " +
+                            "replaces account ${account.name}'s " +
+                            "stored cookies and injects them only " +
+                            "into this account. Enter the password " +
+                            "set at export (min. 12 characters); a " +
+                            "forgotten password cannot be recovered."
+                    ),
+                    14f, color = inkSecondary
+                )
+            )
+            addView(passwordInput)
+            addView(errorLabel)
+        }
+        var working = false
+        fun cancelWork() {
+            // Batal sungguhan: generasi naik; tugas dekripsi
+            // yang jalan memakai salinan byte-nya sendiri, jadi
+            // menolkan byte asli di sini tidak balapan dengannya
+            // dan hasilnya tidak akan pernah disimpan/disuntik.
+            sessionWorkGeneration++
+            passwordInput.text.clear()
+            bytes.fill(0)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(s("Impor file sesi", "Import session file"))
+            .setView(container)
+            .setPositiveButton(
+                s("Impor file sesi", "Import session file"), null
+            )
+            .setNegativeButton(s("Batal", "Cancel")) { _, _ ->
+                cancelWork()
+            }
+            .create()
+        dialog.setOnCancelListener { cancelWork() }
+        dialog.setOnShowListener {
+            val positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            positive.setOnClickListener {
+                if (working) return@setOnClickListener
+                val password = passwordInput.text.toString()
+                val codePoints =
+                    sessionPasswordCodePointCount(password)
+                if (codePoints < SESSION_PASSWORD_MIN_LENGTH) {
+                    showSessionError(
+                        errorLabel,
+                        s(
+                            "Kata sandi minimal 12 karakter.",
+                            "The password must be at least " +
+                                "12 characters."
+                        )
+                    )
+                    return@setOnClickListener
+                }
+                if (codePoints > 1024) {
+                    showSessionError(
+                        errorLabel,
+                        s(
+                            "Kata sandi terlalu panjang " +
+                                "(maks 1024 karakter).",
+                            "The password is too long " +
+                                "(max 1024 characters)."
+                        )
+                    )
+                    return@setOnClickListener
+                }
+                if (sessionAccountGate(account.id) == null) {
+                    sessionGateFailed(account.id)
+                    return@setOnClickListener
+                }
+                errorLabel.visibility = View.GONE
+                working = true
+                positive.isEnabled = false
+                passwordInput.isEnabled = false
+                // Salinan milik tugas (byte + kata sandi).
+                val passwordChars = password.toCharArray()
+                val taskBytes = bytes.copyOf()
+                io.execute {
+                    val payload = try {
+                        decryptSessionFile(taskBytes, passwordChars)
+                    } catch (e: SessionTransferException) {
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed ||
+                                generation != sessionWorkGeneration
+                            ) {
+                                return@runOnUiThread
+                            }
+                            working = false
+                            positive.isEnabled = true
+                            passwordInput.isEnabled = true
+                            showSessionError(
+                                errorLabel,
+                                sessionTransferErrorMessage(e)
+                            )
+                        }
+                        return@execute
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed ||
+                                generation != sessionWorkGeneration
+                            ) {
+                                return@runOnUiThread
+                            }
+                            working = false
+                            positive.isEnabled = true
+                            passwordInput.isEnabled = true
+                            showSessionError(
+                                errorLabel,
+                                s(
+                                    "Impor gagal. Tidak ada yang " +
+                                        "diubah. Coba lagi.",
+                                    "Import failed. Nothing was " +
+                                        "changed. Try again."
+                                )
+                            )
+                        }
+                        return@execute
+                    } finally {
+                        passwordChars.fill('\u0000')
+                        taskBytes.fill(0)
+                    }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed ||
+                            generation != sessionWorkGeneration
+                        ) {
+                            // Dibatalkan selagi PBKDF2 jalan:
+                            // payload terdekripsi dibuang, tidak
+                            // ada yang disimpan/disuntik.
+                            bytes.fill(0)
+                            return@runOnUiThread
+                        }
+                        val current = sessionAccountGate(account.id)
+                        if (current == null) {
+                            bytes.fill(0)
+                            dialog.dismiss()
+                            sessionGateFailed(account.id)
+                            return@runOnUiThread
+                        }
+                        bytes.fill(0)
+                        passwordInput.text.clear()
+                        dialog.dismiss()
+                        // Konfirmasi dulu dengan sumbernya:
+                        // payload terdekripsi hanya parkir di
+                        // memori dialog konfirmasi.
+                        showSessionImportConfirm(
+                            current, payload, generation
+                        )
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    /**
+     * Konfirmasi sebelum mengganti: sebut nama akun sumber di
+     * file + jumlah cookie, supaya file akun lain tidak
+     * tertimpa diam-diam. Payload terdekripsi hanya hidup di
+     * memori selama dialog ini; Batal membuangnya.
+     */
+    private fun showSessionImportConfirm(
+        account: Account,
+        payload: SessionPayload,
+        generation: Int
+    ) {
+        var parked: SessionPayload? = payload
+        fun cancelParked() {
+            sessionWorkGeneration++
+            parked = null
+            toast(
+                s(
+                    "Impor file sesi dibatalkan. Tidak ada yang diubah.",
+                    "Session file import cancelled. " +
+                        "Nothing was changed."
+                )
+            )
+        }
+        val droppedNote = if (payload.droppedExpired > 0) {
+            s(
+                " ${payload.droppedExpired} cookie kedaluwarsa " +
+                    "di file dibuang.",
+                " ${payload.droppedExpired} expired cookies " +
+                    "in the file were dropped."
+            )
+        } else {
+            ""
+        }
+        AlertDialog.Builder(this)
+            .setTitle(s("Ganti sesi akun ini?", "Replace this account's session?"))
+            .setMessage(
+                s(
+                    "File ini dibuat untuk akun " +
+                        "\"${payload.accountName}\" dan berisi " +
+                        "${payload.cookies.size} cookie sesi." +
+                        droppedNote +
+                        " Mengimpor menggantikan cookie " +
+                        "tersimpan akun ${account.name}, " +
+                        "membersihkan cookie jar muse.ai akun " +
+                        "ini yang tidak ada di file, dan " +
+                        "menyuntikkan sesi file hanya ke akun " +
+                        "ini. File sesi setara kunci masuk: " +
+                        "lanjut hanya bila ini file akunmu sendiri.",
+                    "This file was made for account " +
+                        "\"${payload.accountName}\" and holds " +
+                        "${payload.cookies.size} session cookies." +
+                        droppedNote +
+                        " Importing replaces account " +
+                        "${account.name}'s stored cookies, " +
+                        "clears this account's muse.ai jar " +
+                        "cookies that are not in the file, and " +
+                        "injects the file's session only into " +
+                        "this account. A session file is a " +
+                        "sign-in key: continue only if this is " +
+                        "your own account's file."
+                )
+            )
+            .setPositiveButton(
+                s("Ganti dan impor", "Replace and import")
+            ) { _, _ ->
+                val confirmed = parked
+                parked = null
+                if (confirmed != null &&
+                    generation == sessionWorkGeneration
+                ) {
+                    applySessionImport(account, confirmed, generation)
+                }
+            }
+            .setNegativeButton(s("Batal", "Cancel")) { _, _ ->
+                cancelParked()
+            }
+            .setOnCancelListener { cancelParked() }
+            .show()
+    }
+
+    /**
+     * Terapkan impor terkonfirmasi: bersihkan cookie jar
+     * lama yang tidak ada di file (kedaluwarsa), suntikkan
+     * yang baru, commit cookie tersimpan hanya sesudah
+     * suntikan berhasil. Gagal = rollback jar ke keadaan
+     * sebelumnya, cookie tersimpan tidak berubah (sebaik
+     * usaha; CookieManager tidak memberi hasil per cookie,
+     * kegagalan = pengecualian).
+     */
+    private fun applySessionImport(
+        account: Account,
+        payload: SessionPayload,
+        generation: Int
+    ) {
+        if (sessionAccountGate(account.id) == null) {
+            sessionGateFailed(account.id)
+            return
+        }
+        // Tanpa profil terpisah, jar global adalah milik akun
+        // aktif: jangan suntik/bersihkan jar akun yang salah.
+        val injected = multiProfileSupported ||
+            account.id == activeAccountId
+        val previousJar = if (injected) {
+            liveSessionCookies(liveCookieQueries(account.id))
+        } else {
+            emptyList()
+        }
+        io.execute {
+            // Impor terkonfirmasi tidak dibatalkan kenaikan
+            // generasi kerja sesi lain; gerbang akun di bawah
+            // yang menentukan.
+            // Keberadaan + bangun diperiksa ulang di dalam
+            // tugas async, tepat sebelum simpan/suntik.
+            val stillThere = try {
+                accounts.any { it.id == account.id && !it.sleeping }
+            } catch (e: Exception) {
+                false
+            }
+            if (!stillThere) {
+                runOnUiThread { sessionGateFailed(account.id) }
+                return@execute
+            }
+            val previousStored = store.loadAccountCookies(account.id)
+            // Urutan kanonik: bersihkan jar + suntik dulu,
+            // commit cookie tersimpan hanya sesudah suntikan
+            // berhasil. Gagal di tengah = rollback jar lama;
+            // cookie tersimpan tidak pernah berubah setengah.
+            if (injected) {
+                try {
+                    clearAbsentJarCookies(
+                        account.id, payload.cookies,
+                        previousStored, previousJar
+                    )
+                    val manager = cookieManagerFor(account.id)
+                    for (cookie in payload.cookies) {
+                        manager.setCookie(
+                            "https://${cookie.domain}",
+                            cookieHeaderValue(cookie)
+                        )
+                    }
+                    manager.flush()
+                } catch (e: Exception) {
+                    rollbackJarCookies(
+                        account.id, payload.cookies,
+                        previousStored, previousJar
+                    )
+                    AppLog.log("session_import_failed")
+                    runOnUiThread {
+                        errorDialog(
+                            s(
+                                "Impor gagal, dikembalikan",
+                                "Import failed, rolled back"
+                            ),
+                            s(
+                                "Cookie file sesi tidak bisa " +
+                                    "disuntikkan ke akun ini, jadi " +
+                                    "jar dikembalikan ke keadaan " +
+                                    "sebelumnya dan cookie " +
+                                    "tersimpan tidak diubah. " +
+                                    "Coba lagi.",
+                                "The session file's cookies could " +
+                                    "not be injected into this " +
+                                    "account, so the jar was rolled " +
+                                    "back to its previous state and " +
+                                    "the stored cookies were not " +
+                                    "changed. Try again."
+                            )
+                        )
+                    }
+                    return@execute
+                }
+            }
+            try {
+                store.saveAccountCookies(account.id, payload.cookies)
+            } catch (e: Exception) {
+                if (injected) {
+                    rollbackJarCookies(
+                        account.id, payload.cookies,
+                        previousStored, previousJar
+                    )
+                }
+                AppLog.log("session_import_failed")
+                runOnUiThread {
+                    errorDialog(
+                        s(
+                            "Gagal menyimpan cookie",
+                            "Could not save the cookies"
+                        ),
+                        s(
+                            "Cookie file sesi tidak bisa disimpan, " +
+                                "jadi jar dikembalikan ke keadaan " +
+                                "sebelumnya. Tidak ada yang diubah.",
+                            "The session file's cookies could not " +
+                                "be saved, so the jar was rolled " +
+                                "back to its previous state. " +
+                                "Nothing was changed."
+                        )
+                    )
+                }
+                return@execute
+            }
+            AppLog.log("session_imported")
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (account.id == activeAccountId &&
+                    !routeTrafficBlocked()
+                ) {
+                    activeWebView()?.reload()
+                }
+                val notes = buildString {
+                    if (payload.droppedExpired > 0) {
+                        append(
+                            s(
+                                " ${payload.droppedExpired} cookie " +
+                                    "kedaluwarsa dibuang.",
+                                " ${payload.droppedExpired} expired " +
+                                    "cookies were dropped."
+                            )
+                        )
+                    }
+                    if (!injected) {
+                        append(
+                            s(
+                                " Perangkat ini tidak bisa " +
+                                    "memisahkan cookie per akun, " +
+                                    "jadi cookie hanya tersimpan; " +
+                                    "impor lagi saat akun ini aktif " +
+                                    "untuk memakainya.",
+                                " This device cannot separate " +
+                                    "cookies per account, so they " +
+                                    "are only stored; import again " +
+                                    "while this account is active " +
+                                    "to use them."
+                            )
+                        )
+                    }
+                }
+                toast(
+                    s(
+                        "${payload.cookies.size} cookie sesi " +
+                            "diimpor terenkripsi untuk akun ini.",
+                        "${payload.cookies.size} session cookies " +
+                            "imported encrypted for this account."
+                    ) + notes
+                )
+            }
+        }
+    }
+
+    /**
+     * Rollback jar sesudah impor gagal (terbaik-usaha):
+     * kedaluwarsakan cookie file, suntik ulang cookie
+     * tersimpan + snapshot jar sebelumnya.
+     */
+    private fun rollbackJarCookies(
+        accountId: String,
+        imported: List<ImportedCookie>,
+        previousStored: List<ImportedCookie>,
+        previousJar: List<ImportedCookie>
+    ) {
+        try {
+            val manager = cookieManagerFor(accountId)
+            for (cookie in imported) {
+                manager.setCookie(
+                    "https://${cookie.domain}",
+                    expiredCookieHeaderValue(cookie)
+                )
+            }
+            // Snapshot jar dulu (atribut perkiraan), cookie
+            // tersimpan terakhir supaya atribut aslinya menang.
+            for (cookie in previousJar) {
+                manager.setCookie(
+                    "https://${cookie.domain}",
+                    cookieHeaderValue(cookie)
+                )
+            }
+            for (cookie in previousStored) {
+                manager.setCookie(
+                    "https://${cookie.domain}",
+                    cookieHeaderValue(cookie)
+                )
+            }
+            manager.flush()
+        } catch (ignored: Exception) {
+            // Terbaik-usaha; kegagalan aslinya yang dilaporkan.
+        }
+    }
+
+    /**
+     * Kedaluwarsakan cookie jar muse.ai/www/api akun ini yang
+     * tidak ada di file impor: identitas tersimpan lama yang
+     * persis (nama+domain+path tidak di file), dan nama jar
+     * hidup yang sama sekali tidak di file (domain/path
+     * aslinya tidak diketahui dari CookieManager, jadi semua
+     * varian host muse.ai/www/api + path / dan /chat
+     * dikedaluwarsakan, bentuk domain dan host-only).
+     */
+    private fun clearAbsentJarCookies(
+        accountId: String,
+        imported: List<ImportedCookie>,
+        previousStored: List<ImportedCookie>,
+        previousJar: List<ImportedCookie>
+    ) {
+        val manager = cookieManagerFor(accountId)
+        val importedKeys = imported.map {
+            Triple(it.name, it.domain, it.path)
+        }.toSet()
+        val importedNames = imported.map { it.name }.toSet()
+        for (old in previousStored) {
+            if (Triple(old.name, old.domain, old.path) !in
+                importedKeys
+            ) {
+                manager.setCookie(
+                    "https://${old.domain}",
+                    expiredCookieHeaderValue(old)
+                )
+            }
+        }
+        val absentNames = previousJar.map { it.name }
+            .filter { it !in importedNames }.distinct()
+        val hosts = listOf("muse.ai", "www.muse.ai", "api.muse.ai")
+        for (name in absentNames) {
+            for (host in hosts) {
+                for (path in listOf("/", "/chat")) {
+                    // Bentuk host-only pada host itu.
+                    manager.setCookie(
+                        "https://$host",
+                        expiredCookieHeaderValue(
+                            ImportedCookie(
+                                name, "", host, path,
+                                hostOnly = true
+                            )
+                        )
+                    )
+                    // Bentuk cookie domain .muse.ai.
+                    manager.setCookie(
+                        "https://$host",
+                        expiredCookieHeaderValue(
+                            ImportedCookie(
+                                name, "", "muse.ai", path,
+                                hostOnly = false
+                            )
+                        )
+                    )
+                }
+            }
+        }
+        manager.flush()
     }
 
     /**

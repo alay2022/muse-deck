@@ -227,10 +227,15 @@ updating must never be forced through onboarding.
   mic must never weaken geolocation Block. Voice call is ICE-TCP
   only (`src-tauri/src/voice_tcp.js`, byte-identical twin in Android
   `Isolation.kt`, tests/voice-call.test.mjs): UDP candidates/STUN
-  stripped, TURN forced to TCP (constructor AND
+  stripped on desktop, TURN forced to TCP (constructor AND
   `setConfiguration`; `turns:` transport=udp stripped), no relay
   policy forced, browser AEC merged as ideal and never
-  page-disableable. The wrapper prototype must not chain to the
+  page-disableable. Android is the one exception: UDP rides the
+  full tunnel, so srflx/prflx/relay candidates pass on every path
+  (trickle events included — filtering those to TCP-only was the
+  "voice connected, audio failed" field bug) while host
+  candidates and host stats never pass. The wrapper prototype
+  must not chain to the
   native RTC prototype (native constructor recoverable via
   `Object.getPrototypeOf`), and `getUserMedia` stays locked on
   `MediaDevices.prototype`, not just the instance. Default on; the

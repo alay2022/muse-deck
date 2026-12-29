@@ -58,6 +58,9 @@ const UDP_HOST =
   "candidate:1 1 udp 2122260223 192.168.1.20 54321 typ host generation 0";
 const UDP_SRFLX =
   "candidate:2 1 udp 1686052607 203.0.113.9 54322 typ srflx raddr 192.168.1.20 rport 54321 generation 0";
+const UDP_RELAY =
+  "candidate:6 1 udp 8331263 198.51.100.7 3478 typ relay raddr 192.168.1.20 rport 54321 generation 0";
+const stripRaddr = (c) => c.replace(/\s+raddr\s+\S+/gi, "").replace(/\s+rport\s+\S+/gi, "");
 const TCP_ACTIVE =
   "candidate:3 1 tcp 1518280447 192.168.1.20 9 typ host tcptype active generation 0";
 const TCP_PASSIVE =
@@ -87,7 +90,7 @@ const SDP = [
   "",
 ].join("\r\n");
 
-function makeRealm({ blocked = () => false, gate = null, install = true } = {}) {
+function makeRealm({ blocked = () => false, gate = null, install = true, allowUdp = false } = {}) {
   const calls = { gum: [], apply: [], addIce: [], configs: [], legacy: [] };
   class FakeDesc {
     constructor(init) { this.type = init.type; this.sdp = init.sdp; }
@@ -136,10 +139,11 @@ function makeRealm({ blocked = () => false, gate = null, install = true } = {}) 
     get signalingState() { return "stable"; }
     async getStats() {
       return new Map([
-        ["lc-udp", { id: "lc-udp", type: "local-candidate", protocol: "udp", address: "192.168.1.20" }],
-        ["lc-tcp", { id: "lc-tcp", type: "local-candidate", protocol: "tcp", address: "192.168.1.20" }],
+        ["lc-udp", { id: "lc-udp", type: "local-candidate", candidateType: "host", protocol: "udp", address: "192.168.1.20" }],
+        ["lc-tcp", { id: "lc-tcp", type: "local-candidate", candidateType: "host", protocol: "tcp", address: "192.168.1.20" }],
         ["pair-udp", { id: "pair-udp", type: "candidate-pair", localCandidateId: "lc-udp", remoteCandidateId: "rc-1" }],
         ["pair-tcp", { id: "pair-tcp", type: "candidate-pair", localCandidateId: "lc-tcp", remoteCandidateId: "rc-2" }],
+        ["rc-srflx", { id: "rc-srflx", type: "local-candidate", candidateType: "srflx", protocol: "udp", address: "203.0.113.9", relatedAddress: "192.168.1.20", relatedPort: 54321 }],
         ["inbound", { id: "inbound", type: "inbound-rtp", kind: "audio" }],
       ]);
     }
@@ -183,11 +187,13 @@ function makeRealm({ blocked = () => false, gate = null, install = true } = {}) 
   sandbox.MediaStreamTrack = FakeTrack;
   sandbox.__blocked = blocked;
   sandbox.__gate = gate;
+  sandbox.__allowUdp = allowUdp;
   vm.createContext(sandbox);
   if (install) vm.runInContext(
     `${voiceJs}\ninstallVoiceTcp(` +
       `function () { return window.__blocked(); }, ` +
-      `window.__gate ? function (c) { return window.__gate(c); } : null);`,
+      `window.__gate ? function (c) { return window.__gate(c); } : null, ` +
+      `function () { return window.__allowUdp; });`,
     sandbox,
   );
   return { sandbox, calls, FakeRTC, FakeTrack, FakeMediaDevices, FakeNavigator };
@@ -198,7 +204,8 @@ function assertTcpOnlySdp(sdp, label) {
   assert.ok(!sdp.includes(UDP_HOST), `${label}: UDP host stripped`);
   assert.ok(!sdp.includes(UDP_SRFLX), `${label}: UDP srflx stripped`);
   assert.ok(sdp.includes(TCP_ACTIVE), `${label}: TCP active kept`);
-  assert.ok(sdp.includes(TCP_RELAY), `${label}: TCP relay kept`);
+  assert.ok(sdp.includes(stripRaddr(TCP_RELAY)), `${label}: TCP relay kept`);
+  assert.ok(!sdp.includes("raddr"), `${label}: raddr LAN stripped`);
   assert.ok(sdp.includes("a=ice-ufrag:abcd"), `${label}: ufrag untouched`);
   assert.ok(
     sdp.includes("a=fingerprint:sha-256 AA:BB:CC:DD"),
@@ -356,6 +363,71 @@ function assertTcpOnlySdp(sdp, label) {
   sandbox.__museDeckCloseVoiceCalls();
   assert.equal(pc.closed, true, "close-all closes live PCs");
   ok("ICE-TCP only: local/remote/SDP/stats, STUN dropped, TURN-TCP, locked");
+}
+
+// Android full-tunnel lane (allowUdp): UDP media rides the tunnel,
+// so trickled srflx/relay UDP candidates MUST reach the page or
+// the remote side never learns a usable pair ("voice connected,
+// audio connection failed"). Host candidates (LAN IP) stay
+// stripped on every path: trickle, SDP, remote add, stats.
+{
+  const { sandbox, calls } = makeRealm({ allowUdp: true });
+  const config = {
+    iceServers: [
+      { urls: "stun:stun.example.com:19302" },
+      { urls: "turn:turn.example.com:3478?transport=udp", username: "u", credential: "p" },
+    ],
+    iceTransportPolicy: "all",
+  };
+  const pc = new sandbox.RTCPeerConnection(config);
+  assert.equal(calls.configs[0], config,
+    "allowUdp: config untouched (STUN/TURN-UDP ride the tunnel)");
+  const seen = [];
+  pc.onicecandidate = (e) => seen.push(e.candidate?.candidate ?? null);
+  const listened = [];
+  pc.addEventListener("icecandidate",
+    (e) => listened.push(e.candidate?.candidate ?? null));
+  const nativeHandler = pc._onicecandidate;
+  const emit = (candidate) => {
+    const event = new Event("icecandidate");
+    event.candidate = candidate ? { candidate } : null;
+    nativeHandler(event);
+    pc.dispatchEvent(event);
+  };
+  emit(UDP_HOST);
+  emit(TCP_ACTIVE);
+  emit(UDP_SRFLX);
+  emit(UDP_RELAY);
+  emit("candidate:7 1 udp 1 203.0.113.9 9 typ bogus generation 0");
+  emit("garbage");
+  emit(null);
+  assert.deepEqual(seen, [stripRaddr(UDP_SRFLX), stripRaddr(UDP_RELAY), null],
+    "allowUdp trickle: srflx/relay UDP pass, host/malformed dropped");
+  assert.deepEqual(listened, [stripRaddr(UDP_SRFLX), stripRaddr(UDP_RELAY), null],
+    "allowUdp listener: same filter as onicecandidate");
+  const offer = (await pc.createOffer()).sdp;
+  assert.ok(!offer.includes(UDP_HOST), "allowUdp SDP: UDP host stripped");
+  assert.ok(!offer.includes(TCP_ACTIVE), "allowUdp SDP: TCP host stripped");
+  assert.ok(offer.includes(stripRaddr(UDP_SRFLX)), "allowUdp SDP: srflx kept");
+  assert.ok(!offer.includes("raddr"), "allowUdp SDP: raddr LAN stripped");
+  assert.ok(offer.includes(stripRaddr(TCP_RELAY)), "allowUdp SDP: relay kept");
+  await pc.addIceCandidate({ candidate: UDP_SRFLX, sdpMid: "0" });
+  await pc.addIceCandidate({ candidate: UDP_HOST, sdpMid: "0" });
+  await pc.addIceCandidate({ candidate: UDP_RELAY, sdpMid: "0" });
+  assert.deepEqual(calls.addIce.map((c) => c.candidate),
+    [stripRaddr(UDP_SRFLX), stripRaddr(UDP_RELAY)],
+    "allowUdp remote: srflx/relay UDP added, host swallowed");
+  const stats = await pc.getStats();
+  assert.ok(!stats.has("lc-udp"),
+    "allowUdp stats: host candidate (LAN IP) filtered");
+  assert.ok(!stats.has("pair-udp"),
+    "allowUdp stats: pair naming the host candidate filtered");
+  assert.ok(stats.has("inbound"), "allowUdp stats: media stats kept");
+  assert.equal(stats.get("rc-srflx").address, "203.0.113.9",
+    "allowUdp stats: srflx stat kept");
+  assert.ok(!("relatedAddress" in stats.get("rc-srflx")),
+    "allowUdp stats: relatedAddress LAN stripped");
+  ok("Android allowUdp: trickle srflx/relay UDP pass, host never leaks");
 }
 
 // Full-block opt-out + live flip.

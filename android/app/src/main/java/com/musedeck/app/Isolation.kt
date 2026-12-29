@@ -295,6 +295,8 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
   }
   var OrigRTC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
   var OrigDesc = window.RTCSessionDescription;
+  var OrigIceCandidate = window.RTCIceCandidate;
+  var OrigIceEvent = window.RTCPeerConnectionIceEvent;
   var live = new Set();
   var liveAudioTracks = new Set();
   var micGeneration = 0;
@@ -333,8 +335,28 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
     return at >= 0 ? (parts[at + 1] || '').toLowerCase() : '';
   }
   function candidateAllowed(candidate) {
-    if (udpAllowed()) return candidateType(candidate) !== 'host';
+    if (udpAllowed()) {
+      // UDP rides the full tunnel, so srflx/relay/prflx media
+      // candidates must reach the page on EVERY path (trickle
+      // included) or the remote side never learns a usable
+      // pair and the call connects with no audio. Host
+      // candidates carry the LAN IP and never pass; anything
+      // unparseable fails closed.
+      var transport = candidateTransport(candidate);
+      if (transport !== 'udp' && transport !== 'tcp') return false;
+      var type = candidateType(candidate);
+      return type === 'srflx' || type === 'prflx' || type === 'relay';
+    }
     return isTcpCandidate(candidate);
+  }
+  // srflx/relay candidates carry raddr/rport = the LAN address
+  // they were gathered from. ICE does not need it, and the
+  // server must not learn it, so it is stripped from every
+  // candidate that passes, on every path.
+  function sanitizeCandidate(candidate) {
+    return String(candidate)
+      .replace(/\s+raddr\s+\S+/gi, '')
+      .replace(/\s+rport\s+\S+/gi, '');
   }
   function stripSdp(sdp) {
     if (typeof sdp !== 'string') return sdp;
@@ -345,7 +367,41 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
         if (trimmed.indexOf('a=candidate:') !== 0) return true;
         return candidateAllowed(trimmed.slice(2));
       })
+      .map(function (line) {
+        var trimmed = line.trim();
+        if (trimmed.indexOf('a=candidate:') !== 0) return line;
+        return 'a=' + sanitizeCandidate(trimmed.slice(2));
+      })
       .join('\r\n');
+  }
+  // Trickle events carry a readonly native candidate; when
+  // sanitising changes the string, hand the page a fresh
+  // candidate/event pair instead of the native object.
+  function sanitizeIceEvent(event) {
+    var candidate = event && event.candidate;
+    if (!candidate || typeof candidate.candidate !== 'string') return event;
+    var clean = sanitizeCandidate(candidate.candidate);
+    if (clean === candidate.candidate) return event;
+    var init = {
+      candidate: clean,
+      sdpMid: candidate.sdpMid != null ? candidate.sdpMid : null,
+      sdpMLineIndex: candidate.sdpMLineIndex != null
+        ? candidate.sdpMLineIndex : null,
+      usernameFragment: candidate.usernameFragment != null
+        ? candidate.usernameFragment : null
+    };
+    if (OrigIceCandidate && OrigIceEvent) {
+      try {
+        return new OrigIceEvent('icecandidate', {
+          candidate: new OrigIceCandidate(init)
+        });
+      } catch (e) {}
+    }
+    var plain = { candidate: init.candidate, sdpMid: init.sdpMid,
+      sdpMLineIndex: init.sdpMLineIndex,
+      usernameFragment: init.usernameFragment,
+      relatedAddress: null, relatedPort: null };
+    return { type: 'icecandidate', candidate: plain };
   }
   function stripDescription(desc) {
     if (!desc || typeof desc.sdp !== 'string') return desc;
@@ -410,21 +466,43 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
   }
 
   function filterStats(report) {
-    if (udpAllowed()) return report;
     if (!report || typeof report.forEach !== 'function') return report;
-    var udpIds = new Set();
+    // Desktop: every UDP candidate stat goes. Android tunnel
+    // lane: UDP media is legitimate, but host candidate stats
+    // still carry the LAN IP, so those (and pairs naming
+    // them) go instead.
+    var dropIds = new Set();
     report.forEach(function (stat) {
-      if (stat && typeof stat.protocol === 'string' &&
+      if (!stat) return;
+      if (udpAllowed()) {
+        if (stat.candidateType === 'host') dropIds.add(stat.id);
+      } else if (typeof stat.protocol === 'string' &&
           stat.protocol.toLowerCase() === 'udp') {
-        udpIds.add(stat.id);
+        dropIds.add(stat.id);
       }
     });
-    if (!udpIds.size) return report;
+    var hasRelated = false;
+    report.forEach(function (stat) {
+      if (stat && (stat.relatedAddress != null ||
+                   stat.relatedPort != null)) hasRelated = true;
+    });
+    if (!dropIds.size && !hasRelated) return report;
     var filtered = new Map();
     report.forEach(function (stat, id) {
-      if (udpIds.has(id)) return;
-      if (stat && (udpIds.has(stat.localCandidateId) ||
-                   udpIds.has(stat.remoteCandidateId))) return;
+      if (dropIds.has(id)) return;
+      if (stat && (dropIds.has(stat.localCandidateId) ||
+                   dropIds.has(stat.remoteCandidateId))) return;
+      if (stat && (stat.relatedAddress != null ||
+                   stat.relatedPort != null)) {
+        var copy = {};
+        Object.keys(stat).forEach(function (key) {
+          if (key !== 'relatedAddress' && key !== 'relatedPort') {
+            copy[key] = stat[key];
+          }
+        });
+        filtered.set(id, copy);
+        return;
+      }
       filtered.set(id, stat);
     });
     return filtered;
@@ -449,10 +527,12 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
       var nativeSet = desc && desc.set;
       var filtered = function (event) {
         var candidate = event && event.candidate;
-        // End-of-candidates (null) always passes; UDP never does.
-        if (candidate && !isTcpCandidate(candidate.candidate)) return;
+        // End-of-candidates (null) always passes; the rest
+        // goes through candidateAllowed (desktop TCP-only,
+        // Android tunnel srflx/relay, host never).
+        if (candidate && !candidateAllowed(candidate.candidate)) return;
         if (typeof pageHandler === 'function') {
-          pageHandler.call(pc, event);
+          pageHandler.call(pc, sanitizeIceEvent(event));
         }
       };
       try {
@@ -568,7 +648,7 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
       // object could answer TCP to the check above and UDP to the
       // native WebIDL conversion (TOCTOU).
       var copy = candidate ? {
-        candidate: text || '',
+        candidate: text ? sanitizeCandidate(text) : '',
         sdpMid: candidate.sdpMid != null ? candidate.sdpMid : null,
         sdpMLineIndex: candidate.sdpMLineIndex != null ? candidate.sdpMLineIndex : null,
         usernameFragment: candidate.usernameFragment != null ? candidate.usernameFragment : null
@@ -626,8 +706,8 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
           var self = this;
           map.set(listener, function (event) {
             var candidate = event && event.candidate;
-            if (candidate && !isTcpCandidate(candidate.candidate)) return;
-            listener.call(self, event);
+            if (candidate && !candidateAllowed(candidate.candidate)) return;
+            listener.call(self, sanitizeIceEvent(event));
           });
         }
         return nativeFns.addEventListener.call(

@@ -318,13 +318,10 @@ impl Tracker {
     /// it as busy: expiry means "not re-proven", not "handled",
     /// and sleeping it would kill a possibly-live card.
     pub fn is_expired_waiting(&self, account_id: &str, now: u64) -> bool {
-        match self.entries.get(account_id) {
-            Some(entry) => {
-                entry.status == AgentStatus::WaitingApproval
-                    && entry.view(now).0 == AgentStatus::Unknown
-            }
-            None => false,
-        }
+        self.entries.get(account_id).is_some_and(|entry| {
+            entry.status == AgentStatus::WaitingApproval
+                && entry.view(now).0 == AgentStatus::Unknown
+        })
     }
 
     pub fn take_expired_waiting(&mut self, now: u64) -> bool {
@@ -826,6 +823,12 @@ pub fn init_script() -> &'static str {
 })();"#
 }
 
+/// Eval script the monitor loop uses to poke the radar scan
+/// from native code (see `__museDeckRadarPoke` above).
+pub fn poke_script() -> &'static str {
+    "if (window.__museDeckRadarPoke) window.__museDeckRadarPoke();"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1128,8 +1131,3 @@ mod tests {
     }
 }
 
-/// Eval script the monitor loop uses to poke the radar scan
-/// from native code (see `__museDeckRadarPoke` above).
-pub fn poke_script() -> &'static str {
-    "if (window.__museDeckRadarPoke) window.__museDeckRadarPoke();"
-}

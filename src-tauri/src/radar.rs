@@ -1130,4 +1130,3 @@ mod tests {
         assert!(script.contains("setInterval(scan, 2000)"));
     }
 }
-

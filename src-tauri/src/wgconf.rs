@@ -408,14 +408,19 @@ pub fn build_wireproxy_conf(parsed: &WgConf, socks_port: u16) -> Result<String, 
         .iter()
         .map(|d| d.as_str())
         .filter(|d| {
-            d.parse::<IpAddr>().is_ok_and(|ip| !ip.is_loopback() && !ip.is_unspecified())
+            d.parse::<IpAddr>()
+                .is_ok_and(|ip| !ip.is_loopback() && !ip.is_unspecified())
         })
         .collect();
     if usable_dns.is_empty() {
         let has_ipv4 = parsed.interface.address.iter().any(|a| !a.contains(':'));
         lines.push(format!(
             "DNS = {}",
-            if has_ipv4 { "1.1.1.1" } else { "2606:4700:4700::1111" }
+            if has_ipv4 {
+                "1.1.1.1"
+            } else {
+                "2606:4700:4700::1111"
+            }
         ));
     } else {
         lines.push(format!("DNS = {}", usable_dns.join(", ")));

@@ -93,9 +93,8 @@ struct RequestedDownload {
 }
 
 fn requested() -> &'static std::sync::Mutex<Vec<RequestedDownload>> {
-    static REQUESTED: std::sync::OnceLock<
-        std::sync::Mutex<Vec<RequestedDownload>>,
-    > = std::sync::OnceLock::new();
+    static REQUESTED: std::sync::OnceLock<std::sync::Mutex<Vec<RequestedDownload>>> =
+        std::sync::OnceLock::new();
     REQUESTED.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
 
@@ -106,10 +105,7 @@ pub fn recent_destination(url: &str) -> Option<PathBuf> {
     guard
         .iter()
         .rev()
-        .find(|r| {
-            r.url == url
-                && r.at.elapsed() < std::time::Duration::from_millis(750)
-        })
+        .find(|r| r.url == url && r.at.elapsed() < std::time::Duration::from_millis(750))
         .map(|r| r.destination.clone())
 }
 
@@ -251,9 +247,7 @@ fn is_generic_stem(stem: &str) -> bool {
     let base = lower
         .trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '_' | '-' | ' ' | '(' | ')'));
     let suffix = &lower[base.len()..];
-    let trimmed = if suffix.is_empty()
-        || suffix.starts_with(['_', '-', ' ', '('])
-    {
+    let trimmed = if suffix.is_empty() || suffix.starts_with(['_', '-', ' ', '(']) {
         base
     } else {
         lower.as_str()

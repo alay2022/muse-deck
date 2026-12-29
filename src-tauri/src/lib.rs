@@ -1692,7 +1692,9 @@ fn handle_download_event(
             download::note_requested(url.as_str(), destination);
             true
         }
-        DownloadEvent::Finished { url, path, success, .. } => {
+        DownloadEvent::Finished {
+            url, path, success, ..
+        } => {
             // Finished.path is None on macOS always and on failure
             // everywhere (wry backends), so the destination we
             // recorded at Requested is the source of truth. No
@@ -1700,9 +1702,8 @@ fn handle_download_event(
             // or a download we never placed: stay silent instead
             // of a false "Download failed." over a success.
             let recorded = download::take_finished(url.as_str(), path.as_deref());
-            let Some(dest) = recorded.or_else(|| {
-                path.clone().filter(|p| success && p.is_file())
-            }) else {
+            let Some(dest) = recorded.or_else(|| path.clone().filter(|p| success && p.is_file()))
+            else {
                 return true;
             };
             download::release_destination(&dest);
@@ -3674,9 +3675,7 @@ async fn switch_account(app: AppHandle, account_id: String) -> Result<Snapshot, 
     // NotReadableError. Only other accounts are swept.
     for account in accounts.iter().filter(|a| a.id != account_id) {
         if let Some(webview) = app.get_webview(&account_label(&account.id)) {
-            let _ = webview.eval(
-                "if(window.__museDeckReleaseMic)window.__museDeckReleaseMic();",
-            );
+            let _ = webview.eval("if(window.__museDeckReleaseMic)window.__museDeckReleaseMic();");
         }
     }
     // The permanent webview should already exist; create it if an

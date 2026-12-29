@@ -1973,8 +1973,7 @@ mod tests {
         // Missing fields in old state: approveAll defaults true,
         // a stored enabled=true expands to ALL, an explicit
         // approveAll false is the only legacy switch.
-        let old_off: AutoApproveConfig =
-            serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        let old_off: AutoApproveConfig = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
         assert!(!old_off.enabled);
         assert!(old_off.approve_all);
         assert!(!old_off.all_default_migrated);

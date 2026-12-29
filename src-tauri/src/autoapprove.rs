@@ -2278,7 +2278,14 @@ mod tests {
         );
         let click_all = click_script("abc123", "Pay now?", false, false, true, 0);
         assert!(click_all.contains("__museDeckAutoApprove') !== '1'"));
-        assert!(click_all.contains("__museDeckAutoApproveClicked[target]"));
+        // One click per card: a fresh clicked entry (full
+        // fingerprint or content key, inside the TTL) blocks
+        // the click, and a landed click marks both keys.
+        assert!(click_all.contains(
+            "if (clickedFresh(window.__museDeckAutoApproveClicked, target, Date.now())) return;"
+        ));
+        assert!(click_all
+            .contains("markClicked(window.__museDeckAutoApproveClicked, target, Date.now());"));
         // Backup import: a crafted backup claiming on+ALL+warned
         // arrives off, unwarned, ALL inert until manual enable.
         let crafted: AutoApproveConfig = serde_json::from_str(

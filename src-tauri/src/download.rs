@@ -354,11 +354,12 @@ fn is_opaque_token(stem: &str) -> bool {
 /// A long name built from readable words is descriptive, not an
 /// opaque token, however long it is: camelCase word runs
 /// (`QuarterlyReport2026Final`), separator-joined words
-/// (`quarterly-report-2026-final`), or a vowel-balanced word
-/// run with only a trailing counter (`quarterlyreport2026`).
+/// (`quarterly-report-2026-final`), or vowel-balanced letter
+/// runs around a counter, trailing or embedded
+/// (`quarterlyreport2026`, `quarterlyreport2026final`).
 /// Random tokens fail all three: their case flips every letter
 /// or two, their segments are vowel-starved, and their digits
-/// are interleaved instead of trailing.
+/// interleave single letters instead of sitting between words.
 fn looks_descriptive(stem: &str) -> bool {
     fn vowel_balanced(word: &str) -> bool {
         let letters = word.chars().filter(|c| c.is_ascii_alphabetic()).count();
@@ -405,11 +406,19 @@ fn looks_descriptive(stem: &str) -> bool {
     if words.len() >= 3 && words.iter().filter(|word| vowel_balanced(word)).count() >= 2 {
         return true;
     }
-    // One readable run, digits only as a trailing counter.
-    let alpha_end = stem.trim_end_matches(|c: char| c.is_ascii_digit()).len();
-    alpha_end >= 12
-        && stem[..alpha_end].chars().all(|c| c.is_ascii_alphabetic())
-        && vowel_balanced(&stem[..alpha_end])
+    // Readable letter runs around a counter: every run is a
+    // vowel-balanced word-length run and the letters add up to
+    // a real name (`quarterlyreport2026final` splits into
+    // `quarterlyreport` + `final`). A random token's runs are
+    // one or two letters between single digits, so they fail
+    // the vowel balance (which needs at least three letters).
+    let letter_runs: Vec<&str> = stem
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|run| !run.is_empty())
+        .collect();
+    !letter_runs.is_empty()
+        && letter_runs.iter().map(|run| run.len()).sum::<usize>() >= 12
+        && letter_runs.iter().all(|run| vowel_balanced(run))
 }
 
 /// Best filename a URL itself offers: a `filename`-style query value

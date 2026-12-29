@@ -210,6 +210,15 @@ class DownloadFilesTest {
                 "QuarterlyWarehouseInventoryReportFinalVersion.pdf"
             )
         )
+        // Embedded counter between readable runs is descriptive
+        // too; a random interleaved token stays opaque.
+        assertEquals(
+            "quarterlyreport2026final.pdf",
+            meaningfulDownloadName("quarterlyreport2026final.pdf")
+        )
+        assertNull(
+            meaningfulDownloadName("xK9f2mQ8pL4nR7tV3wZ6yB1cD5.png")
+        )
         // Generic header must not override meaningful attr.
         assertEquals(
             "laporan-akhir.pdf",

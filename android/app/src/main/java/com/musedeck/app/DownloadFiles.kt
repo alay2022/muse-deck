@@ -152,9 +152,9 @@ private fun isGenericStem(stem: String): Boolean {
 }
 
 /** Readable word structure (camelCase runs, separator-joined
- *  words, or a vowel-balanced run with a trailing counter) is
- *  descriptive, not an opaque token, however long. Mirrors
- *  desktop `looks_descriptive`. */
+ *  words, or vowel-balanced letter runs around a trailing or
+ *  embedded counter) is descriptive, not an opaque token,
+ *  however long. Mirrors desktop `looks_descriptive`. */
 private fun looksDescriptive(stem: String): Boolean {
     fun vowelBalanced(word: String): Boolean {
         val letters = word.count { it.isLetter() }
@@ -183,9 +183,16 @@ private fun looksDescriptive(stem: String): Boolean {
     if (words.size >= 3 &&
         words.count { vowelBalanced(it) } >= 2
     ) return true
-    val alpha = stem.trimEnd { it.isDigit() }
-    return alpha.length >= 12 &&
-        alpha.all { it.isLetter() } && vowelBalanced(alpha)
+    // Readable letter runs around a counter
+    // (`quarterlyreport2026final` = `quarterlyreport` +
+    // `final`): every run vowel-balanced, letters totalling a
+    // real name. Random tokens interleave one/two-letter runs
+    // with single digits and fail the vowel balance.
+    val letterRuns = stem.split(Regex("[^\\p{L}]+"))
+        .filter { it.isNotEmpty() }
+    return letterRuns.isNotEmpty() &&
+        letterRuns.sumOf { it.length } >= 12 &&
+        letterRuns.all { vowelBalanced(it) }
 }
 
 private fun isOpaqueToken(stem: String): Boolean {

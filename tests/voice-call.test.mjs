@@ -144,6 +144,8 @@ function makeRealm({ blocked = () => false, gate = null, install = true, allowUd
         ["pair-udp", { id: "pair-udp", type: "candidate-pair", localCandidateId: "lc-udp", remoteCandidateId: "rc-1" }],
         ["pair-tcp", { id: "pair-tcp", type: "candidate-pair", localCandidateId: "lc-tcp", remoteCandidateId: "rc-2" }],
         ["rc-srflx", { id: "rc-srflx", type: "local-candidate", candidateType: "srflx", protocol: "udp", address: "203.0.113.9", relatedAddress: "192.168.1.20", relatedPort: 54321 }],
+        ["rc-host", { id: "rc-host", type: "remote-candidate", candidateType: "host", protocol: "tcp", address: "203.0.113.9" }],
+        ["pair-remote-host", { id: "pair-remote-host", type: "candidate-pair", localCandidateId: "rc-srflx", remoteCandidateId: "rc-host" }],
         ["inbound", { id: "inbound", type: "inbound-rtp", kind: "audio" }],
       ]);
     }
@@ -299,6 +301,18 @@ function assertTcpOnlySdp(sdp, label) {
   await pc.addIceCandidate(flip);
   assert.equal(calls.addIce.at(-1).candidate, TCP_PASSIVE, "getter-flip candidate copied once");
   assert.notEqual(calls.addIce.at(-1), flip);
+  // toString-flip: check sees TCP, sanitize must not re-read
+  // the object and hand native a UDP candidate instead.
+  let stringReads = 0;
+  const flipString = {
+    sdpMid: "0",
+    candidate: { toString() {
+      return ++stringReads === 1 ? TCP_PASSIVE : UDP_SRFLX;
+    } },
+  };
+  await pc.addIceCandidate(flipString);
+  assert.equal(calls.addIce.at(-1).candidate, TCP_PASSIVE,
+    "toString-flip candidate coerced once");
 
   await pc.setRemoteDescription({ type: "answer", sdp: SDP });
   assertTcpOnlySdp(pc._remote.sdp, "setRemoteDescription stored");
@@ -365,11 +379,18 @@ function assertTcpOnlySdp(sdp, label) {
   ok("ICE-TCP only: local/remote/SDP/stats, STUN dropped, TURN-TCP, locked");
 }
 
-// Android full-tunnel lane (allowUdp): UDP media rides the tunnel,
-// so trickled srflx/relay UDP candidates MUST reach the page or
-// the remote side never learns a usable pair ("voice connected,
-// audio connection failed"). Host candidates (LAN IP) stay
-// stripped on every path: trickle, SDP, remote add, stats.
+// Android full-tunnel lane (allowUdp): UDP media rides the tunnel.
+// The Muse media server advertises passive ICE-TCP candidates of
+// type host (its VIP) in the remote SDP, and the client's own
+// usable local candidate is the TCP host tcptype active one.
+// Filtering by type alone (host never passes) therefore removed
+// BOTH ends of the only pair: empty local offer, no remote
+// target, "voice connected, audio connection failed" on device
+// while desktop (TCP host passes) worked. Direction matters:
+// local UDP host / TCP passive host carry the LAN address and
+// stay stripped; local TCP active (outbound connect, port 9)
+// and every remote candidate (the server's address, not ours)
+// must pass.
 {
   const { sandbox, calls } = makeRealm({ allowUdp: true });
   const config = {
@@ -396,38 +417,68 @@ function assertTcpOnlySdp(sdp, label) {
   };
   emit(UDP_HOST);
   emit(TCP_ACTIVE);
+  emit(TCP_PASSIVE);
+  emit("candidate:8 1 tcp 1 192.168.1.20 9 typ host tcptype passive generation 0 tcptype active");
   emit(UDP_SRFLX);
   emit(UDP_RELAY);
   emit("candidate:7 1 udp 1 203.0.113.9 9 typ bogus generation 0");
   emit("garbage");
   emit(null);
-  assert.deepEqual(seen, [stripRaddr(UDP_SRFLX), stripRaddr(UDP_RELAY), null],
-    "allowUdp trickle: srflx/relay UDP pass, host/malformed dropped");
-  assert.deepEqual(listened, [stripRaddr(UDP_SRFLX), stripRaddr(UDP_RELAY), null],
+  const localKept = [TCP_ACTIVE, stripRaddr(UDP_SRFLX),
+    stripRaddr(UDP_RELAY), null];
+  assert.deepEqual(seen, localKept,
+    "allowUdp trickle: TCP active + srflx/relay pass, UDP/passive host dropped");
+  assert.deepEqual(listened, localKept,
     "allowUdp listener: same filter as onicecandidate");
   const offer = (await pc.createOffer()).sdp;
   assert.ok(!offer.includes(UDP_HOST), "allowUdp SDP: UDP host stripped");
-  assert.ok(!offer.includes(TCP_ACTIVE), "allowUdp SDP: TCP host stripped");
+  assert.ok(offer.includes(TCP_ACTIVE),
+    "allowUdp SDP: TCP active host kept (only local ICE-TCP candidate)");
   assert.ok(offer.includes(stripRaddr(UDP_SRFLX)), "allowUdp SDP: srflx kept");
   assert.ok(!offer.includes("raddr"), "allowUdp SDP: raddr LAN stripped");
   assert.ok(offer.includes(stripRaddr(TCP_RELAY)), "allowUdp SDP: relay kept");
+  assert.ok(pc.localDescription.sdp.includes(TCP_ACTIVE),
+    "allowUdp localDescription: TCP active kept");
+  assert.ok(!pc.localDescription.sdp.includes(UDP_HOST),
+    "allowUdp localDescription: UDP host stripped");
+  // Remote direction: the server's host candidates are the call
+  // target, not a leak. Passive TCP host is the Muse media VIP.
   await pc.addIceCandidate({ candidate: UDP_SRFLX, sdpMid: "0" });
   await pc.addIceCandidate({ candidate: UDP_HOST, sdpMid: "0" });
+  await pc.addIceCandidate({ candidate: TCP_PASSIVE, sdpMid: "0" });
   await pc.addIceCandidate({ candidate: UDP_RELAY, sdpMid: "0" });
+  await pc.addIceCandidate(
+    { candidate: "candidate:7 1 udp 1 203.0.113.9 9 typ bogus", sdpMid: "0" });
   assert.deepEqual(calls.addIce.map((c) => c.candidate),
-    [stripRaddr(UDP_SRFLX), stripRaddr(UDP_RELAY)],
-    "allowUdp remote: srflx/relay UDP added, host swallowed");
+    [stripRaddr(UDP_SRFLX), UDP_HOST, TCP_PASSIVE, stripRaddr(UDP_RELAY)],
+    "allowUdp remote: server host/passive candidates added, bogus dropped");
+  await pc.setRemoteDescription({ type: "answer", sdp: SDP });
+  assert.ok(pc._remote.sdp.includes(UDP_HOST),
+    "allowUdp remote SDP: server UDP host kept");
+  assert.ok(pc._remote.sdp.includes(TCP_ACTIVE),
+    "allowUdp remote SDP: server TCP host kept");
+  assert.ok(pc.remoteDescription.sdp.includes(UDP_HOST),
+    "allowUdp remoteDescription getter: server host kept");
+  await pc.setLocalDescription({ type: "offer", sdp: SDP });
+  assert.ok(!pc._local.sdp.includes(UDP_HOST),
+    "allowUdp local SDP stored: UDP host stripped");
+  assert.ok(pc._local.sdp.includes(TCP_ACTIVE),
+    "allowUdp local SDP stored: TCP active kept for native agent");
   const stats = await pc.getStats();
   assert.ok(!stats.has("lc-udp"),
-    "allowUdp stats: host candidate (LAN IP) filtered");
+    "allowUdp stats: local host candidate (LAN IP) filtered");
   assert.ok(!stats.has("pair-udp"),
-    "allowUdp stats: pair naming the host candidate filtered");
+    "allowUdp stats: pair naming the local host candidate filtered");
+  assert.ok(stats.has("rc-host"),
+    "allowUdp stats: remote host candidate (server) kept");
+  assert.ok(stats.has("pair-remote-host"),
+    "allowUdp stats: pair naming remote host kept");
   assert.ok(stats.has("inbound"), "allowUdp stats: media stats kept");
   assert.equal(stats.get("rc-srflx").address, "203.0.113.9",
     "allowUdp stats: srflx stat kept");
   assert.ok(!("relatedAddress" in stats.get("rc-srflx")),
     "allowUdp stats: relatedAddress LAN stripped");
-  ok("Android allowUdp: trickle srflx/relay UDP pass, host never leaks");
+  ok("Android allowUdp: local active + remote host pass, LAN host never leaks");
 }
 
 // Full-block opt-out + live flip.

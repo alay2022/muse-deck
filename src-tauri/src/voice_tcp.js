@@ -16,7 +16,16 @@
 //   - strips UDP ICE candidates locally (onicecandidate events,
 //     createOffer/createAnswer/localDescription SDP) and remotely
 //     (addIceCandidate, setRemoteDescription SDP), keeping TCP
-//     host/srflx/relay candidates of every tcptype;
+//     host/srflx/relay candidates of every tcptype. Direction
+//     matters in the Android tunnel lane below: the media server
+//     advertises passive ICE-TCP candidates of type host (its
+//     VIP) and the client's only local ICE-TCP candidate is the
+//     TCP host tcptype active one, so a type-only host filter
+//     removed both ends of the only pair (empty offer, no remote
+//     target, "voice connected, audio failed" on device while
+//     desktop worked). Local UDP host and TCP passive host
+//     (LAN address) stay stripped there; local TCP active and
+//     every remote candidate (the server's address) pass;
 //   - never touches ufrag, fingerprint, codecs, or m-lines;
 //   - filters UDP candidate stats out of getStats();
 //   - merges echoCancellation/noiseSuppression as ideal:true into
@@ -50,9 +59,10 @@
 function installVoiceTcp(isBlocked, gumGate, allowUdp) {
   // allowUdp(): true only where UDP already rides the tunnel
   // (Android full-tunnel VPN / explicit Direct). Then media
-  // behaves like a normal browser except host candidates are
-  // stripped (LAN IP must not reach the server); srflx shows
-  // the tunnel exit. Desktop stays TCP-only.
+  // behaves like a normal browser except local LAN host
+  // candidates are stripped (see candidateAllowed for the
+  // TCP-active exception); srflx shows the tunnel exit.
+  // Desktop stays TCP-only.
   function udpAllowed() {
     try { return !!(allowUdp && allowUdp()); } catch (e) { return false; }
   }
@@ -97,18 +107,35 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
     var at = parts.indexOf('typ');
     return at >= 0 ? (parts[at + 1] || '').toLowerCase() : '';
   }
-  function candidateAllowed(candidate) {
+  function candidateAllowed(candidate, isRemote) {
     if (udpAllowed()) {
-      // UDP rides the full tunnel, so srflx/relay/prflx media
-      // candidates must reach the page on EVERY path (trickle
-      // included) or the remote side never learns a usable
-      // pair and the call connects with no audio. Host
-      // candidates carry the LAN IP and never pass; anything
+      // UDP rides the full tunnel. Remote candidates are the
+      // server's addresses (its passive ICE-TCP VIP is type
+      // host): dropping them leaves no target to connect to,
+      // and they leak nothing of ours, so every well-formed
+      // remote type passes. Locally, srflx/prflx/relay show
+      // the tunnel exit and pass; the TCP host tcptype active
+      // candidate is the client's half of the ICE-TCP pair
+      // (outbound connect, discard port) and must pass or the
+      // offer carries no usable candidate at all. Local UDP
+      // host and TCP passive/so host carry the LAN address
+      // as a reachable endpoint and never pass; anything
       // unparseable fails closed.
       var transport = candidateTransport(candidate);
       if (transport !== 'udp' && transport !== 'tcp') return false;
       var type = candidateType(candidate);
-      return type === 'srflx' || type === 'prflx' || type === 'relay';
+      if (type === 'srflx' || type === 'prflx' || type === 'relay') {
+        return true;
+      }
+      if (type !== 'host') return false;
+      if (isRemote) return true;
+      if (transport !== 'tcp') return false;
+      // First tcptype token pair decides; a later duplicate
+      // ("tcptype passive ... tcptype active") must not fake
+      // an active candidate past the LAN filter.
+      var tokens = String(candidate).trim().split(/\s+/);
+      var at = tokens.indexOf('tcptype');
+      return at >= 0 && (tokens[at + 1] || '').toLowerCase() === 'active';
     }
     return isTcpCandidate(candidate);
   }
@@ -121,14 +148,14 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
       .replace(/\s+raddr\s+\S+/gi, '')
       .replace(/\s+rport\s+\S+/gi, '');
   }
-  function stripSdp(sdp) {
+  function stripSdp(sdp, isRemote) {
     if (typeof sdp !== 'string') return sdp;
     return sdp
       .split(/\r\n|\n/)
       .filter(function (line) {
         var trimmed = line.trim();
         if (trimmed.indexOf('a=candidate:') !== 0) return true;
-        return candidateAllowed(trimmed.slice(2));
+        return candidateAllowed(trimmed.slice(2), isRemote);
       })
       .map(function (line) {
         var trimmed = line.trim();
@@ -166,9 +193,9 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
       relatedAddress: null, relatedPort: null };
     return { type: 'icecandidate', candidate: plain };
   }
-  function stripDescription(desc) {
+  function stripDescription(desc, isRemote) {
     if (!desc || typeof desc.sdp !== 'string') return desc;
-    var clean = { type: desc.type, sdp: stripSdp(desc.sdp) };
+    var clean = { type: desc.type, sdp: stripSdp(desc.sdp, isRemote) };
     if (OrigDesc) {
       try { return new OrigDesc(clean); } catch (e) { return clean; }
     }
@@ -231,14 +258,16 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
   function filterStats(report) {
     if (!report || typeof report.forEach !== 'function') return report;
     // Desktop: every UDP candidate stat goes. Android tunnel
-    // lane: UDP media is legitimate, but host candidate stats
-    // still carry the LAN IP, so those (and pairs naming
-    // them) go instead.
+    // lane: UDP media is legitimate, but LOCAL host candidate
+    // stats still carry the LAN IP, so those (and pairs naming
+    // them) go instead. Remote host stats are the server's
+    // address and stay, pairs naming them included.
     var dropIds = new Set();
     report.forEach(function (stat) {
       if (!stat) return;
       if (udpAllowed()) {
-        if (stat.candidateType === 'host') dropIds.add(stat.id);
+        if (stat.type === 'local-candidate' &&
+            stat.candidateType === 'host') dropIds.add(stat.id);
       } else if (typeof stat.protocol === 'string' &&
           stat.protocol.toLowerCase() === 'udp') {
         dropIds.add(stat.id);
@@ -291,8 +320,9 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
       var filtered = function (event) {
         var candidate = event && event.candidate;
         // End-of-candidates (null) always passes; the rest
-        // goes through candidateAllowed (desktop TCP-only,
-        // Android tunnel srflx/relay, host never).
+        // goes through candidateAllowed as LOCAL candidates
+        // (desktop TCP-only; Android tunnel srflx/relay plus
+        // TCP active, LAN host never).
         if (candidate && !candidateAllowed(candidate.candidate)) return;
         if (typeof pageHandler === 'function') {
           pageHandler.call(pc, sanitizeIceEvent(event));
@@ -390,16 +420,23 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
       var blocked = guardPromise();
       if (blocked) return blocked;
       if (desc && typeof desc.sdp === 'string') {
-        return nativeFns.setRemoteDescription.call(this, stripDescription(desc));
+        return nativeFns.setRemoteDescription.call(
+          this, stripDescription(desc, true));
       }
       return nativeFns.setRemoteDescription.apply(this, arguments);
     };
     proto.addIceCandidate = function (candidate) {
       var blocked = guardPromise();
       if (blocked) return blocked;
-      var text = candidate && candidate.candidate;
+      // Coerce once: a non-string candidate whose toString()
+      // flips between the check below and sanitizeCandidate
+      // would smuggle a different candidate to native.
+      var rawText = candidate ? candidate.candidate : null;
+      var text = rawText != null ? String(rawText) : rawText;
       // Null/empty candidate is the end-of-candidates signal.
-      if (text && !candidateAllowed(text)) {
+      // Remote direction: server host candidates are the call
+      // target (passive ICE-TCP VIP), never a leak of ours.
+      if (text && !candidateAllowed(text, true)) {
         var success = arguments[1];
         if (typeof success === 'function') {
           setTimeout(function () { success(); }, 0);
@@ -496,10 +533,13 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
     ].forEach(function (name) {
       var desc = Object.getOwnPropertyDescriptor(native, name);
       if (!desc || typeof desc.get !== 'function') return;
+      var isRemote = name.indexOf('emoteDescription') >= 0;
       Object.defineProperty(proto, name, {
         configurable: true,
         enumerable: true,
-        get: function () { return stripDescription(desc.get.call(this)); }
+        get: function () {
+          return stripDescription(desc.get.call(this), isRemote);
+        }
       });
     });
     // Copy every remaining native method/accessor (signaling

@@ -266,10 +266,14 @@ updating must never be forced through onboarding.
   `setConfiguration`; `turns:` transport=udp stripped), no relay
   policy forced, browser AEC merged as ideal and never
   page-disableable. Android is the one exception: UDP rides the
-  full tunnel, so srflx/prflx/relay candidates pass on every path
-  (trickle events included — filtering those to TCP-only was the
-  "voice connected, audio failed" field bug) while host
-  candidates and host stats never pass. The wrapper prototype
+  full tunnel, so candidate filtering there is direction-aware:
+  local srflx/prflx/relay plus the local TCP host tcptype active
+  candidate pass on every path (trickle included), every remote
+  candidate passes (the media server's passive ICE-TCP VIP is
+  type host — filtering host by type alone removed both ends of
+  the only pair and was the recurring "voice connected, audio
+  failed" field bug), while local UDP host / TCP passive host
+  candidates and local host stats never pass. The wrapper prototype
   must not chain to the
   native RTC prototype (native constructor recoverable via
   `Object.getPrototypeOf`), and `getUserMedia` stays locked on

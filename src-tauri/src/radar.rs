@@ -356,7 +356,7 @@ pub fn init_script() -> &'static str {
               .test(added)) {
             usageTimer = setTimeout(function () {
               usageTimer = null;
-              try { scanUsage(); } catch (e) {}
+              try { scanUsage(true); } catch (e) {}
             }, 300);
             return;
           }
@@ -384,12 +384,21 @@ pub fn init_script() -> &'static str {
     var approve = false, deny = false, stop = false;
     var buttons = document.querySelectorAll('button, [role="button"]');
     for (var i = 0; i < buttons.length && i < 400; i++) {
-      if (!visible(buttons[i])) continue;
+      // Label first (cheap-ish text), layout/style only for a
+      // button whose label could matter; stop as soon as the
+      // approval pair is proven -- the rest of the transcript
+      // cannot change that verdict.
       var text = label(buttons[i]);
       if (!text || text.length > 40) continue;
-      if (APPROVE.test(text)) approve = true;
-      if (DENY.test(text)) deny = true;
-      if (STOP.test(text)) stop = true;
+      var isApprove = APPROVE.test(text);
+      var isDeny = DENY.test(text);
+      var isStop = STOP.test(text);
+      if (!isApprove && !isDeny && !isStop) continue;
+      if (!visible(buttons[i])) continue;
+      if (isApprove) approve = true;
+      if (isDeny) deny = true;
+      if (isStop) stop = true;
+      if (approve && deny) return 'waiting-approval';
     }
     if (approve && deny) return 'waiting-approval';
     var dialogs = document.querySelectorAll(
@@ -547,12 +556,12 @@ pub fn init_script() -> &'static str {
         !/(additional|tambahan|referral|bonus)/i.test(text))];
   }
 
-  function usageCandidates() {
+  function usageDialogCandidates() {
     // The Usage screen is a dialog appended after the chat in
     // the DOM: scanning only the body head misses it behind a
     // long transcript. Every dialog is a candidate (an invite
     // dialog mentioning referral must not shadow the real
-    // Usage dialog), then the body head + tail.
+    // Usage dialog).
     // Each candidate carries whether it is the complete text:
     // a truncated candidate can find a section but can never
     // prove one is gone (it may sit in the cut-out middle).
@@ -563,16 +572,30 @@ pub fn init_script() -> &'static str {
       var dt = dialogs[d].innerText || '';
       if (dt) out.push([dt.slice(0, 20000), dt.length <= 20000]);
     }
-    var text = (document.body && document.body.innerText) || '';
-    if (text) {
-      out.push(text.length > 40000
-        ? [text.slice(0, 20000) + '\n' + text.slice(-20000), false]
-        : [text, true]);
-    }
     return out;
   }
 
-  function scanUsage() {
+  function usageBodyCandidate() {
+    // Whole-body innerText is the most expensive read on a
+    // long transcript, so it is only paid when the dialogs
+    // did not already yield both halves (see scanUsage).
+    var text = (document.body && document.body.innerText) || '';
+    if (!text) return null;
+    return text.length > 40000
+      ? [text.slice(0, 20000) + '\n' + text.slice(-20000), false]
+      : [text, true];
+  }
+
+  var lastUsageScanAt = 0;
+  function scanUsage(force) {
+    // Interval scans gate to 10s: usage numbers move slowly,
+    // and the body-text read below is the priciest thing the
+    // radar does. The mutation observer forces a prompt scan
+    // when usage wording is inserted, so an open-glance-close
+    // visit is still caught.
+    var gateNow = Date.now();
+    if (!force && gateNow - lastUsageScanAt < 10000) return false;
+    lastUsageScanAt = gateNow;
     // Honest source: the account's own Usage screen text only.
     // Absent text = no signal; the shell shows how to reveal
     // it instead of inventing numbers. Returns true when it
@@ -584,7 +607,8 @@ pub fn init_script() -> &'static str {
     // Usage screen.
     var best = [null, null];
     var absent = [false, false];
-    var candidates = usageCandidates();
+    var candidates = usageDialogCandidates();
+    var bodyTried = false;
     for (var c = 0; c < candidates.length; c++) {
       var parsed = parseUsage(candidates[c][0], candidates[c][1]);
       if (parsed[0] !== null && parsed[1] !== null) {
@@ -599,6 +623,22 @@ pub fn init_script() -> &'static str {
       // that, so proofs may simply accumulate here.
       if (parsed[2]) absent[0] = true;
       if (parsed[3]) absent[1] = true;
+      // Dialogs exhausted without both halves: pay for the
+      // body read once, as the last candidate.
+      if (c === candidates.length - 1 && !bodyTried &&
+          (best[0] === null || best[1] === null)) {
+        bodyTried = true;
+        var bodyCandidate = usageBodyCandidate();
+        if (bodyCandidate) candidates.push(bodyCandidate);
+      }
+    }
+    if (candidates.length === 0) {
+      var onlyBody = usageBodyCandidate();
+      if (onlyBody) {
+        var bodyParsed = parseUsage(onlyBody[0], onlyBody[1]);
+        best = [bodyParsed[0], bodyParsed[1]];
+        absent = [bodyParsed[2], bodyParsed[3]];
+      }
     }
     if (best[0] === null && best[1] === null) {
       // Usage screen closed (or never opened): forget the last

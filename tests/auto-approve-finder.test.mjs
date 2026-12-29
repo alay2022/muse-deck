@@ -514,7 +514,7 @@ ok("money/destructive action labels EN+ID found on marked cards");
 {
   const scanSrc = rust
     .split("  var lastSentAt = {{}};")[1]
-    .split("  window.__museDeckAutoApproveScan = scan;")[0]
+    .split("  window.__museDeckAutoApproveScan = function")[0]
     .replaceAll("{{", "\u0001").replaceAll("}}", "\u0002")
     .replaceAll("\u0001", "{").replaceAll("\u0002", "}");
   const body = new El("body");
@@ -547,17 +547,17 @@ ok("money/destructive action labels EN+ID found on marked cards");
     body.add(card(text, [btn("Allow"), btn("Deny")], marked));
   };
   addCard("Allow Muse to open example.com?");
-  sandbox.__scan();
+  sandbox.__scan(true);
   assert.equal(sent.filter(([k]) => k === "card").length, 1, "first report");
   const fp = sent[0][1].fingerprint;
   sandbox.__museDeckAutoApproveClicked[fp] = true;
-  sandbox.__scan();
+  sandbox.__scan(true);
   assert.equal(sent.filter(([k]) => k === "card").length, 1,
     "clicked card not re-reported while present");
   // Combined-style text change while old fingerprint clicked:
   // the changed card is a new fingerprint and re-reports.
   addCard("Allow Muse to open example.com and send the summary?");
-  sandbox.__scan();
+  sandbox.__scan(true);
   assert.equal(sent.filter(([k]) => k === "card").length, 2,
     "changed combined text re-reports");
   assert.ok(sent.some(([k, p]) => k === "gone" && p.fingerprint === fp),
@@ -567,9 +567,9 @@ ok("money/destructive action labels EN+ID found on marked cards");
   // Card disappears entirely, then an identical card returns:
   // it must report (and be clickable) again immediately.
   body.children = [];
-  sandbox.__scan();
+  sandbox.__scan(true);
   addCard("Allow Muse to open example.com and send the summary?");
-  sandbox.__scan();
+  sandbox.__scan(true);
   assert.equal(sent.filter(([k]) => k === "card").length, 3,
     "identical repeat after gone re-reports");
   ok("scan: gone clears clicked/throttle, repeat + combined change re-report");

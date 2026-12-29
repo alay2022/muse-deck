@@ -594,7 +594,26 @@ private val PAGE_CORE = """
   var CHECKOUT = /(^|[^a-z0-9])(checkout|buy|buying|purchase|purchasing|pay|paying|payment|paid|order|ordering|price|pricing|cart|billing|invoice|refund|subscribe|subscription|credit card|debit card|bank transfer|charge|charged|top up|total due|amount due|beli|membeli|pembelian|bayar|membayar|pembayaran|harga|keranjang|tagihan|langganan|pesan sekarang|kasir|transaksi|transfer uang|transfer dana|kartu kredit|kartu debit|transfer funds|donate|donation|donating|withdraw|withdrawal|deposit|send money|wire transfer|donasi|sumbangan|tarik tunai|setor tunai|kirim uang|berlangganan|berbayar)([^a-z0-9]|\u0024)/;
   var CURRENCY = /(^|[^a-z0-9])(rp|idr|usd|eur|sgd|\\u0024|€|£)\s?[0-9]|[0-9]\s?(ribu|juta|dollars?|dolar)([^a-z0-9]|\u0024)/;
 
+  // Per-scan memo: one findCards() pass must not pay
+  // getComputedStyle / innerText / querySelectorAll repeatedly
+  // for the same element (a combined card re-checked every
+  // button in its root; sibling candidates re-walked the same
+  // ancestors). The memo lives for exactly one synchronous
+  // pass -- the DOM cannot change under it -- and is dropped
+  // afterwards, so the next scan always sees fresh
+  // labels/visibility. Null outside findCards (no caching).
+  var scanMemo = null;
+
   function visible(el) {
+    if (scanMemo && scanMemo.visible.has(el)) {
+      return scanMemo.visible.get(el);
+    }
+    var result = visibleNow(el);
+    if (scanMemo) scanMemo.visible.set(el, result);
+    return result;
+  }
+
+  function visibleNow(el) {
     if (!el || el.disabled) return false;
     if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') return false;
     if (!el.getClientRects || !el.getClientRects().length) return false;
@@ -606,10 +625,29 @@ private val PAGE_CORE = """
   }
 
   function label(el) {
+    if (scanMemo && scanMemo.label.has(el)) return scanMemo.label.get(el);
     var raw = el.innerText || el.textContent ||
       (el.getAttribute && (el.getAttribute('aria-label') ||
       el.getAttribute('title'))) || '';
-    return raw.trim().toLowerCase().replace(/\s+/g, ' ');
+    var result = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (scanMemo) scanMemo.label.set(el, result);
+    return result;
+  }
+
+  function buttonsIn(node) {
+    if (scanMemo && scanMemo.buttons.has(node)) {
+      return scanMemo.buttons.get(node);
+    }
+    var result = node.querySelectorAll('button, [role="button"]');
+    if (scanMemo) scanMemo.buttons.set(node, result);
+    return result;
+  }
+
+  function textOf(node) {
+    if (scanMemo && scanMemo.text.has(node)) return scanMemo.text.get(node);
+    var result = normalize(node.innerText || node.textContent || '');
+    if (scanMemo) scanMemo.text.set(node, result);
+    return result;
   }
 
   function normalize(text) {
@@ -721,46 +759,101 @@ private val PAGE_CORE = """
   // Deny/action buttons): the lowest-rank Allow in it wins.
   // Unmarked containers stay strict: exactly one Deny.
   function findCards() {
+    var prevMemo = scanMemo;
+    scanMemo = (typeof WeakMap === 'function') ? {
+      visible: new WeakMap(), label: new WeakMap(),
+      buttons: new WeakMap(), text: new WeakMap()
+    } : null;
+    try {
+      return findCardsInner();
+    } finally {
+      scanMemo = prevMemo;
+    }
+  }
+
+  function findCardsInner() {
     var buttons = document.querySelectorAll('button, [role="button"]');
     var cards = [];
+    // The 600-button scan cap, as a set: a marked root is
+    // processed once (below), and its best Allow must still be
+    // one the capped main loop would have reached.
+    var capped = null;
+    if (typeof Set === 'function') {
+      capped = new Set();
+      for (var c = 0; c < buttons.length && c < 600; c++) {
+        capped.add(buttons[c]);
+      }
+    }
+    var doneRoots = (typeof Set === 'function') ? new Set() : null;
+    var doneRootList = [];
+    function rootDone(root) {
+      if (doneRoots) return doneRoots.has(root);
+      return doneRootList.indexOf(root) >= 0;
+    }
+    function markRootDone(root) {
+      if (doneRoots) doneRoots.add(root);
+      else doneRootList.push(root);
+    }
     for (var i = 0; i < buttons.length && i < 600; i++) {
       var allowBtn = buttons[i];
-      if (!visible(allowBtn)) continue;
+      // Cheap checks first: no layout/style/text reads for a
+      // disabled button, a button in an already-processed
+      // marked root, or an unmarked transcript button (which
+      // the inLog rule below would reject after an expensive
+      // ancestor climb -- most buttons on a chat page).
+      if (!allowBtn || allowBtn.disabled) continue;
+      if (allowBtn.getAttribute &&
+          allowBtn.getAttribute('aria-disabled') === 'true') continue;
+      var markedRoot = allowBtn.closest ? allowBtn.closest(MARKER) : null;
+      if (markedRoot && rootDone(markedRoot)) continue;
+      if (!markedRoot && allowBtn.closest &&
+          allowBtn.closest('[role="log"]')) continue;
       var rank = allowRank(label(allowBtn));
       if (rank < 0) continue;
-      var markedRoot = allowBtn.closest ? allowBtn.closest(MARKER) : null;
+      if (!visible(allowBtn)) continue;
       if (markedRoot) {
-        var rootButtons = markedRoot.querySelectorAll('button, [role="button"]');
+        // Process the whole root once, here at its first
+        // visible candidate (same report order as scanning
+        // button by button): lowest-rank visible Allow wins,
+        // ties keep document order, Deny buttons are counted
+        // for the fingerprint. Later buttons in this root are
+        // skipped by the doneRoots check above.
+        markRootDone(markedRoot);
+        var rootButtons = buttonsIn(markedRoot);
         if (rootButtons.length > 32) continue;
-        var rootDenies = 0;
+        var bestBtn = null;
+        var bestRank = 99;
+        var denyBtns = [];
         for (var d = 0; d < rootButtons.length; d++) {
-          if (rootButtons[d] === allowBtn || !visible(rootButtons[d])) continue;
-          var denyLabel = label(rootButtons[d]);
-          if (!denyLabel || denyLabel.length > 40) continue;
-          if (DENY.test(denyLabel)) rootDenies++;
-          // Other allow/action buttons are fine here: a marked
-          // combined card is approved as a whole, lowest rank
-          // first (dedupe below keeps the lowest-rank entry).
+          var rootBtn = rootButtons[d];
+          if (!rootBtn || rootBtn.disabled) continue;
+          var rootLabel = label(rootBtn);
+          if (!rootLabel || rootLabel.length > 40) continue;
+          if (DENY.test(rootLabel) && visible(rootBtn)) {
+            denyBtns.push(rootBtn);
+          }
+          var rootRank = allowRank(rootLabel);
+          if (rootRank < 0 || rootRank >= bestRank) continue;
+          if (capped && !capped.has(rootBtn)) continue;
+          if (!visible(rootBtn)) continue;
+          bestBtn = rootBtn;
+          bestRank = rootRank;
         }
-        if (rootDenies < 1) continue;
-        var rootText = normalize(markedRoot.innerText || markedRoot.textContent || '');
+        // A button cannot be its own Deny pair.
+        var rootDenies = 0;
+        for (var e = 0; e < denyBtns.length; e++) {
+          if (denyBtns[e] !== bestBtn) rootDenies++;
+        }
+        if (!bestBtn || rootDenies < 1) continue;
+        var rootText = textOf(markedRoot);
         if (rootText.length < 10 || rootText.length > 4000) continue;
-        var seenRoot = -1;
-        for (var q = 0; q < cards.length; q++) {
-          if (cards[q].container === markedRoot) { seenRoot = q; break; }
-        }
-        var rootEntry = {
+        cards.push({
           container: markedRoot,
-          allowBtn: allowBtn,
-          rank: rank,
+          allowBtn: bestBtn,
+          rank: bestRank,
           text: rootText,
           fingerprint: fingerprint(rootText + '|' + rootButtons.length + '|' + rootDenies)
-        };
-        if (seenRoot >= 0) {
-          if (rank < cards[seenRoot].rank) cards[seenRoot] = rootEntry;
-          continue;
-        }
-        cards.push(rootEntry);
+        });
         if (cards.length >= 5) break;
         continue;
       }
@@ -770,15 +863,16 @@ private val PAGE_CORE = """
       var denyCount = 0;
       for (var depth = 0; node && depth < 10; depth++) {
         if (node === document.body || node === document.documentElement) break;
-        var inner = node.querySelectorAll('button, [role="button"]');
+        var inner = buttonsIn(node);
         var markedNode = node.matches && node.matches(MARKER);
         if (inner.length > 8 && !markedNode) break;
         if (inner.length > (markedNode ? 32 : 16)) break;
         var found = 0;
         for (var j = 0; j < inner.length; j++) {
-          if (inner[j] === allowBtn || !visible(inner[j])) continue;
+          if (inner[j] === allowBtn) continue;
           var denyText = label(inner[j]);
-          if (denyText && denyText.length <= 40 && DENY.test(denyText)) found++;
+          if (denyText && denyText.length <= 40 && DENY.test(denyText) &&
+              visible(inner[j])) found++;
         }
         if (found > 0) {
           container = node;
@@ -789,7 +883,7 @@ private val PAGE_CORE = """
         node = node.parentElement;
       }
       if (!container || denyCount !== 1) continue;
-      var cardText = normalize(container.innerText || container.textContent || '');
+      var cardText = textOf(container);
       if (cardText.length < 10 || cardText.length > 1200) continue;
       var marked = !!(allowBtn.closest && allowBtn.closest(MARKER));
       var lower = contextText(cardText, containerButtons || []);
@@ -860,22 +954,59 @@ $PAGE_CORE
 $BRIDGE_SEND
   var lastSentAt = {};
   var present = {};
-  function scan() {
+  var lastScanAt = 0;
+  var lastFullScanAt = 0;
+  var domDirty = true;
+  var scanning = false;
+  var scanQueued = false;
+  var scheduledTimer = null;
+  var scheduledForce = false;
+  try {
+    new MutationObserver(function () { domDirty = true; })
+      .observe(document.documentElement, {
+        subtree: true, childList: true, characterData: true
+      });
+  } catch (e) {}
+
+  function scan(force) {
+    if (scanning) { scanQueued = true; return; }
     if (!enabled()) {
       present = {};
       return;
     }
     if (document.readyState !== 'complete') return;
+    var now = Date.now();
+    if (!force) {
+      // A hidden awake account still owes approvals, just not
+      // at full cadence (rotation keeps many pages alive); a
+      // static page -- no DOM change since the last full scan
+      // -- only re-checks on the slow stale timer
+      // (attribute-only reveals, the 20s re-report) instead of
+      // walking every button every 1.5s in every account.
+      if (document.hidden && now - lastScanAt < 4000) return;
+      if (!domDirty &&
+          now - lastFullScanAt < (document.hidden ? 15000 : 6000)) return;
+    }
+    scanning = true;
+    try {
     var cards;
     try { cards = findCards(); } catch (e) { return; }
-    var now = Date.now();
+    lastScanAt = now;
+    lastFullScanAt = now;
+    domDirty = false;
     var stillPresent = {};
+    // Signals ride intercepted navigations: several assigns in
+    // one tick would replace each other and only the last card
+    // would arrive, so dispatch them staggered.
     var queue = [];
     for (var i = 0; i < cards.length; i++) {
       var card = cards[i];
       stillPresent[card.fingerprint] = true;
       if (window.__museDeckAutoApproveClicked[card.fingerprint]) continue;
       var last = lastSentAt[card.fingerprint] || 0;
+      // Re-report a card that is still waiting every 20s, so a
+      // trust change, unlock, or route restore takes effect
+      // without a page reload. Rust deduplicates.
       if (now - last < 20000) continue;
       lastSentAt[card.fingerprint] = now;
       queue.push(['card', {
@@ -900,10 +1031,46 @@ $BRIDGE_SEND
     queue.forEach(function (item, index) {
       setTimeout(function () { send(item[0], item[1]); }, index * 350);
     });
+    } finally {
+      scanning = false;
+      if (scanQueued) { scanQueued = false; scheduleScan(true); }
+    }
   }
-  window.__museDeckAutoApproveScan = scan;
-  setInterval(scan, 1500);
-  setTimeout(scan, 800);
+
+  // Coalescing idle scheduler: interval ticks, toggle pushes
+  // and visibility returns collapse into one scan, run at
+  // idle so it never lands on the account-switch paint. The
+  // idle timeout caps approval latency on a busy (streaming)
+  // page where idle never comes.
+  function scheduleScan(force) {
+    if (scheduledTimer !== null) {
+      if (force) scheduledForce = true;
+      return;
+    }
+    scheduledForce = !!force;
+    var run = function () {
+      scheduledTimer = null;
+      var f = scheduledForce;
+      scheduledForce = false;
+      scan(f);
+    };
+    if (typeof requestIdleCallback === 'function') {
+      scheduledTimer = requestIdleCallback(run, {
+        timeout: force ? 300 : 800
+      });
+    } else {
+      scheduledTimer = setTimeout(run, force ? 0 : 50);
+    }
+  }
+
+  window.__museDeckAutoApproveScan = function () { scheduleScan(true); };
+  try {
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) { domDirty = true; scheduleScan(true); }
+    });
+  } catch (e) {}
+  setInterval(function () { scheduleScan(false); }, 1500);
+  setTimeout(function () { scheduleScan(true); }, 800);
 })();
 """.trimIndent()
 

@@ -5,6 +5,15 @@ All notable changes to Muse Deck. Release downloads and checksums are on
 
 ## Unreleased
 
+- **Account rotation no longer freezes** — auto-approve scans
+  are idle-scheduled and coalesced, throttled on hidden
+  accounts, skipped on static pages, and no longer re-check
+  every transcript button or combined-card button repeatedly;
+  the agent radar reads whole-page text at most every 10s
+  (promptly when usage wording appears); switching accounts
+  coalesces the shell state emit and defers the fsync'd state
+  write instead of paying both synchronously per switch.
+  Approval decisions, ranks, and gates are unchanged.
 - **Voice call works with the VPN on (TCP-only, UDP blocked)** —
   dictation and voice call are on by default on desktop and
   Android. Call media is constrained to ICE-TCP: UDP candidates

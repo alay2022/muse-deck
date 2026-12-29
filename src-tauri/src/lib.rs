@@ -30,7 +30,7 @@ use route::{
     RoutePref,
 };
 use serde::Serialize;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use store::{Account, AltProfileMeta, Store, VpnProfileMeta, MANUAL_PASSWORD_KEY};
 use tauri::webview::{
@@ -308,6 +308,14 @@ struct AppState {
     /// after a restart an old notification click just focuses the app.
     room_notification_targets: Mutex<std::collections::HashMap<u64, String>>,
     room_notification_seq: AtomicU64,
+    /// Coalescing counters for `emit_state` / deferred state
+    /// saves: a burst (account rotation, page loads, approval
+    /// signals) collapses into one snapshot emit / one fsync'd
+    /// state write instead of one per caller on the switch path.
+    emit_generation: AtomicU64,
+    emit_worker_active: AtomicBool,
+    save_generation: AtomicU64,
+    save_worker_active: AtomicBool,
     /// In-flight auto-invite page probes/sends, keyed by the
     /// one-shot nonce embedded in the eval'd script. The value
     /// binds the nonce to its account: a signal arriving from a
@@ -1108,7 +1116,117 @@ fn snapshot(app: &AppHandle) -> Snapshot {
     }
 }
 
+/// Request a state emit, coalesced: callers in a burst (switch,
+/// page load, approval signal, radar -- all within a few ms
+/// during account rotation) collapse into ONE trailing emit
+/// ~50ms after the burst quiets (capped at 300ms so a constant
+/// signal stream cannot starve the shell), instead of each
+/// building + serializing a full snapshot and re-rendering the
+/// shell. Commands still return their snapshot synchronously,
+/// so the acting caller never waits; fail-closed visibility
+/// never rides this emit (webviews are hidden synchronously).
 fn emit_state(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.emit_generation.fetch_add(1, Ordering::SeqCst);
+    if state.emit_worker_active.swap(true, Ordering::SeqCst) {
+        return; // worker already running; it will see the bump
+    }
+    let app = app.clone();
+    std::thread::spawn(move || loop {
+        if app.try_state::<AppState>().is_none() {
+            return;
+        }
+        // Wait for a quiet window, capped.
+        let started = std::time::Instant::now();
+        let mut seen = app
+            .state::<AppState>()
+            .emit_generation
+            .load(Ordering::SeqCst);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let current = app
+                .state::<AppState>()
+                .emit_generation
+                .load(Ordering::SeqCst);
+            if current == seen || started.elapsed().as_millis() >= 300 {
+                seen = current;
+                break;
+            }
+            seen = current;
+        }
+        emit_state_now(&app);
+        let state = app.state::<AppState>();
+        if state.emit_generation.load(Ordering::SeqCst) == seen {
+            state.emit_worker_active.store(false, Ordering::SeqCst);
+            // A request landing between the check and the clear
+            // saw the worker active and spawned nothing: if the
+            // generation moved, take the worker role back.
+            if state.emit_generation.load(Ordering::SeqCst) == seen
+                || state.emit_worker_active.swap(true, Ordering::SeqCst)
+            {
+                return;
+            }
+        }
+    });
+}
+
+/// Persist state soon, coalesced (account-switch path): the
+/// switch itself only changes active/sleeping/last-active, but
+/// `save_state` is a full pretty-JSON write + fsync, which on
+/// the rotation path froze the app per switch. The write lands
+/// ~800ms after rotation quiets (capped at 3s), saving the
+/// then-current state; graceful exit flushes synchronously.
+/// A crash inside the window can only revert which account was
+/// active -- never accounts, settings, or sessions.
+fn schedule_state_save(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.save_generation.fetch_add(1, Ordering::SeqCst);
+    if state.save_worker_active.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || loop {
+        if app.try_state::<AppState>().is_none() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        let mut seen = app
+            .state::<AppState>()
+            .save_generation
+            .load(Ordering::SeqCst);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            let current = app
+                .state::<AppState>()
+                .save_generation
+                .load(Ordering::SeqCst);
+            if current == seen || started.elapsed().as_secs() >= 3 {
+                seen = current;
+                break;
+            }
+            seen = current;
+        }
+        {
+            let state = app.state::<AppState>();
+            let store = state.store.lock().unwrap();
+            // A failed deferred write keeps the in-RAM state;
+            // the next save anywhere persists it. There is no
+            // caller left to report to on this path.
+            let _ = store.save_state();
+        }
+        let state = app.state::<AppState>();
+        if state.save_generation.load(Ordering::SeqCst) == seen {
+            state.save_worker_active.store(false, Ordering::SeqCst);
+            if state.save_generation.load(Ordering::SeqCst) == seen
+                || state.save_worker_active.swap(true, Ordering::SeqCst)
+            {
+                return;
+            }
+        }
+    });
+}
+
+fn emit_state_now(app: &AppHandle) {
     let snap = snapshot(app);
     if let Some(tray) = app.tray_by_id("main") {
         let status = tray_tooltip(
@@ -1933,7 +2051,7 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 // load: the init script's baked seed can be stale
                 // (webviews outlive e-mail changes), and this eval
                 // is what makes save -> reload -> filled reliable.
-                refresh_autofill(&app_load);
+                refresh_autofill_for(&app_load, &account_id);
                 // Heal a stale auto-approve flag seed the same way:
                 // the stored per-account setting wins on every load.
                 refresh_auto_approve(&app_load, &account_id);
@@ -2158,6 +2276,14 @@ fn refresh_isolation_for(app: &AppHandle, reload: bool, only_labels: Option<&[St
 /// pages. Same delivery as isolation: eval + the init script reads
 /// localStorage on reload; webviews are never recreated.
 fn refresh_autofill(app: &AppHandle) {
+    refresh_autofill_for(app, "");
+}
+
+/// `only_account` restricts the push to one account (page-load
+/// reassert: eval'ing every account page on every load woke
+/// hidden pages for a value that had not changed). Empty = all
+/// (an e-mail edit, where the value really changed).
+fn refresh_autofill_for(app: &AppHandle, only_account: &str) {
     let scripts: Vec<(String, String)> = {
         let state = app.state::<AppState>();
         let store = state.store.lock().unwrap();
@@ -2165,6 +2291,7 @@ fn refresh_autofill(app: &AppHandle) {
             .state
             .accounts
             .iter()
+            .filter(|account| only_account.is_empty() || account.id == only_account)
             .map(|account| {
                 (
                     account.id.clone(),
@@ -3409,9 +3536,12 @@ async fn switch_account(app: AppHandle, account_id: String) -> Result<Snapshot, 
                     .unwrap_or(0),
             );
         }
-        store.save_state()?;
+        // Deferred + coalesced: a full fsync'd state write on
+        // every rotation froze the switch (see
+        // schedule_state_save). Exit flushes synchronously.
         (store.state.accounts.clone(), was_sleeping)
     };
+    schedule_state_save(&app);
     // The permanent webview should already exist; create it if an
     // earlier attempt failed, so switching doubles as a retry.
     if let Some(account) = accounts.iter().find(|a| a.id == account_id) {
@@ -3429,7 +3559,15 @@ async fn switch_account(app: AppHandle, account_id: String) -> Result<Snapshot, 
         }
     }
     if was_sleeping {
-        record_activity(&app, "account-wake", Some(&account_id), "");
+        // Recorded in RAM + deferred save: record_activity's
+        // synchronous fsync would re-freeze the wake switch.
+        let state = app.state::<AppState>();
+        let mut store = state.store.lock().unwrap();
+        store
+            .state
+            .record_activity("account-wake", Some(&account_id), "", now_secs());
+        drop(store);
+        schedule_state_save(&app);
     }
     show_active_account_webview(&app);
     emit_state(&app);
@@ -7992,6 +8130,10 @@ pub fn run() {
                 new_chat_tracking: Mutex::new(None),
                 room_notification_targets: Mutex::new(std::collections::HashMap::new()),
                 room_notification_seq: AtomicU64::new(0),
+                emit_generation: AtomicU64::new(0),
+                emit_worker_active: AtomicBool::new(false),
+                save_generation: AtomicU64::new(0),
+                save_worker_active: AtomicBool::new(false),
                 auto_invite_pending: Mutex::new(std::collections::HashMap::new()),
                 auto_invite_busy: Mutex::new(std::collections::HashSet::new()),
                 #[cfg(target_os = "windows")]
@@ -8286,6 +8428,12 @@ pub fn run() {
                 tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
             ) {
                 if let Some(state) = app.try_state::<AppState>() {
+                    // Flush a deferred switch save (see
+                    // schedule_state_save) before teardown.
+                    {
+                        let store = state.store.lock().unwrap();
+                        let _ = store.save_state();
+                    }
                     if let Some(mut tunnel) = state.engine.lock().unwrap().take() {
                         tunnel.stop();
                     }

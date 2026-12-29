@@ -158,6 +158,31 @@ class MainActivity : AppCompatActivity() {
         }
         store.saveAccounts(snapshot)
     }
+    // Simpan-tunda khusus pindah akun: saveAccounts +
+    // activeAccountId adalah commit() sinkron ke disk, dan
+    // rotasi antar-akun membayarnya tiap pindah di main
+    // thread. Tulisnya digabung ~800ms sesudah rotasi tenang;
+    // onPause flush sinkron. Mati mendadak di jendela itu
+    // hanya mengembalikan akun aktif terakhir, bukan data akun.
+    private var switchSavePending = false
+    private val switchSaveRunnable = Runnable {
+        switchSavePending = false
+        saveAccounts()
+        store.activeAccountId = activeAccountId
+    }
+
+    private fun scheduleSwitchSave() {
+        switchSavePending = true
+        mainHandler.removeCallbacks(switchSaveRunnable)
+        mainHandler.postDelayed(switchSaveRunnable, 800)
+    }
+
+    private fun flushSwitchSave() {
+        if (!switchSavePending) return
+        mainHandler.removeCallbacks(switchSaveRunnable)
+        switchSaveRunnable.run()
+    }
+
     /** Simpan folder/project + keanggotaan folder akun. */
     private fun saveOrganize() {
         store.saveFolders(folders)
@@ -1816,6 +1841,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        flushSwitchSave()
         activityResumed = false
         RoomNotifyRuntime.activityResumed = false
         // Aplikasi ke latar: semua WebView pause (animasi/
@@ -16749,9 +16775,8 @@ class MainActivity : AppCompatActivity() {
         accounts.firstOrNull { it.id == id }?.let {
             if (it.sleeping) it.sleeping = false
         }
-        saveAccounts()
-        touchAccount(id, null)
-        store.activeAccountId = id
+        touchAccount(id, null, deferSave = true)
+        scheduleSwitchSave()
         renderAccounts()
         showAccount(id, loadHome = !vpnState.blocked)
         activeWebView()?.let { maybeAutofillEmail(it, id) }
@@ -17073,7 +17098,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Catat terakhir aktif + kategori sesi akun (tanpa URL/query). */
-    private fun touchAccount(accountId: String, url: String?) {
+    private fun touchAccount(
+        accountId: String,
+        url: String?,
+        deferSave: Boolean = false
+    ) {
         val account = accounts.firstOrNull { it.id == accountId } ?: return
         val now = System.currentTimeMillis()
         var changed = false
@@ -17091,7 +17120,7 @@ class MainActivity : AppCompatActivity() {
                 changed = true
             }
         }
-        if (changed) {
+        if (changed && !deferSave) {
             saveAccounts()
             // Status kecil di baris hub harus ikut berubah.
             renderAccounts()

@@ -835,6 +835,39 @@ fn poke_auto_approve_keep_alive(app: &AppHandle) {
     }
 }
 
+/// Drive the radar scan from native code while hidden/minimized,
+/// for every awake account regardless of its auto-approve flag.
+/// Same gates as the auto-approve poke: locked or fail-closed
+/// stays quiet, visible means page timers are authoritative.
+fn poke_radar_keep_alive(app: &AppHandle) {
+    let Some(window) = app.get_window("main") else {
+        return;
+    };
+    let visible = window.is_visible().unwrap_or(true);
+    let minimized = window.is_minimized().unwrap_or(false);
+    let state = app.state::<AppState>();
+    let locked = *state.locked.lock().unwrap();
+    let traffic_allowed = state.machine.lock().unwrap().traffic_allowed();
+    if !keep_alive_poke_due(visible, minimized, locked, traffic_allowed) {
+        return;
+    }
+    let targets: Vec<String> = {
+        let store = state.store.lock().unwrap();
+        store
+            .state
+            .accounts
+            .iter()
+            .filter(|a| !a.sleeping)
+            .map(|a| a.id.clone())
+            .collect()
+    };
+    for account_id in targets {
+        if let Some(webview) = app.get_webview(&account_label(&account_id)) {
+            let _ = webview.eval(radar::poke_script());
+        }
+    }
+}
+
 /// Forget pending/approved/clicked auto-approve state for one
 /// account (sleep, delete, clear data, opt-out): a stale card
 /// must not click or sit in the inbox after its page is gone,
@@ -3981,7 +4014,7 @@ async fn clean_up(app: AppHandle) -> Result<CleanupReport, String> {
                         radar::AgentStatus::Working
                             | radar::AgentStatus::WaitingApproval
                             | radar::AgentStatus::Stuck
-                    )
+                    ) || radar.is_expired_waiting(&a.id, now)
                 })
                 .map(|a| a.id.clone())
                 .collect()
@@ -8044,6 +8077,14 @@ fn monitor_loop(app: AppHandle) {
             if tick.is_multiple_of(3) {
                 poke_auto_approve_keep_alive(&app);
             }
+            // Radar poke (~every 30s): the waiting-approval
+            // heartbeat must survive hidden-page timer
+            // suspension on macOS/Linux even for accounts whose
+            // auto-approve is off (the manual-decision case),
+            // or a live prompt false-expires in the tray.
+            if tick.is_multiple_of(15) {
+                poke_radar_keep_alive(&app);
+            }
             let state = app.state::<AppState>();
             // Radar: derived stuck appears with time alone, so push
             // a snapshot at the crossing instead of waiting for an
@@ -8053,6 +8094,17 @@ fn monitor_loop(app: AppHandle) {
                 .lock()
                 .unwrap()
                 .take_newly_stuck(now_secs())
+            {
+                emit_state(&app);
+            }
+            // Same for a waiting-approval status that stopped
+            // being re-proven (card handled, page gone): clear
+            // the inbox/badge instead of ghosting forever.
+            if state
+                .agent_radar
+                .lock()
+                .unwrap()
+                .take_expired_waiting(now_secs())
             {
                 emit_state(&app);
             }

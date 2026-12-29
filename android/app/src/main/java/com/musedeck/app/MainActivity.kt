@@ -1990,6 +1990,16 @@ class MainActivity : AppCompatActivity() {
         // Kembali ke aplikasi: cek pesan room sekarang juga,
         // tidak menunggu tick berkala berikutnya.
         if (mainUiStarted) triggerRoomNotifyCheck()
+        // Status menunggu yang kedaluwarsa selagi di latar
+        // dibuktikan ulang sekarang juga, bukan menunggu
+        // giliran round-robin (kartu hidup tampil UNKNOWN dan
+        // bisa ikut tidur massal selama jendela itu).
+        if (mainUiStarted && !vpnState.blocked) {
+            val now = System.currentTimeMillis()
+            for (id in agentTracker.expiredWaitingIds(now)) {
+                webViews[id]?.let { probeAgentStatus(it, id) }
+            }
+        }
     }
 
     override fun onPause() {
@@ -3852,7 +3862,10 @@ class MainActivity : AppCompatActivity() {
         val sleeping = accounts.size - awake
         val needs = accounts.count { account ->
             !account.sleeping &&
-                agentTracker.statusFor(account.id, false)
+                agentTracker.statusFor(
+                    account.id, false,
+                    System.currentTimeMillis()
+                )
                     .needsDecision()
         }
         // RAM proses aplikasi sekarang (PSS), diukur — bukan
@@ -13487,10 +13500,14 @@ class MainActivity : AppCompatActivity() {
                 lastActiveMs = account.lastActiveMs,
                 sessionStatus = account.sessionStatus,
                 agentStatus = agentTracker.statusFor(
-                    account.id, account.sleeping
+                    account.id, account.sleeping,
+                    System.currentTimeMillis()
                 ),
                 manualIndex = index,
-                folderId = account.folderId
+                folderId = account.folderId,
+                waitingExpired = agentTracker.isWaitingExpired(
+                    account.id, System.currentTimeMillis()
+                )
             )
         }
 
@@ -13506,7 +13523,10 @@ class MainActivity : AppCompatActivity() {
         val covered = pendingAutoApprove.map { it.accountId }.toSet()
         val count = pendingAutoApprove.size + accounts.count { account ->
             !account.sleeping && account.id !in covered &&
-                agentTracker.statusFor(account.id, false)
+                agentTracker.statusFor(
+                    account.id, false,
+                    System.currentTimeMillis()
+                )
                     .needsDecision()
         }
         badge.text = if (count > 99) "99+" else String.format(Locale.US, "%d", count)
@@ -14872,7 +14892,8 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     radarSuggestion(
                         agentTracker.statusFor(
-                            account.id, account.sleeping
+                            account.id, account.sleeping,
+                            System.currentTimeMillis()
                         ),
                         status
                     )
@@ -16387,7 +16408,8 @@ class MainActivity : AppCompatActivity() {
         } else {
             radarSuggestion(
                 agentTracker.statusFor(
-                    account.id, account.sleeping
+                    account.id, account.sleeping,
+                    System.currentTimeMillis()
                 ),
                 current
             )
@@ -17272,6 +17294,16 @@ class MainActivity : AppCompatActivity() {
     private val agentProbeRunnable = object : Runnable {
         override fun run() {
             if (!mainUiStarted) return
+            // Status menunggu yang berhenti dibuktikan ulang
+            // probe kedaluwarsa: bersihkan hub/badge walau
+            // aplikasi di latar / rute terblokir.
+            if (agentTracker.takeExpiredWaiting(
+                    System.currentTimeMillis()
+                )
+            ) {
+                updateBellBadge()
+                if (currentTab == DeckTab.ACCOUNTS) refreshHub()
+            }
             if (activityResumed && !vpnState.blocked) {
                 val awake = accounts.filter {
                     !it.sleeping && webViews[it.id] != null
@@ -17312,6 +17344,12 @@ class MainActivity : AppCompatActivity() {
                 var el=els[i];
                 if(el.offsetParent===null&&
                    el.getClientRects().length===0)continue;
+                // Kartu yang sudah ditangani tinggal di
+                // transkrip dengan tombol disabled: itu
+                // riwayat, bukan prompt hidup.
+                if(el.disabled)continue;
+                if(el.getAttribute('aria-disabled')==='true')
+                  continue;
                 var tx=((el.innerText||el.textContent||'')+' '+
                   (el.getAttribute('aria-label')||''))
                   .trim().toLowerCase();
@@ -17326,11 +17364,24 @@ class MainActivity : AppCompatActivity() {
                    tx==='decline')deny=true;
               }
               if(!allow||!deny){
-                var body=(document.body&&
-                  document.body.innerText||'')
-                  .slice(0,6000).toLowerCase();
-                waiting=body.indexOf('waiting for approval')>=0||
-                  body.indexOf('menunggu persetujuan')>=0;
+                // Frasa hanya di dialog/alert, bukan seluruh
+                // transkrip: teks kartu lama / obrolan tentang
+                // persetujuan bukan prompt hidup (paritas
+                // radar desktop).
+                var dialogs=document.querySelectorAll(
+                  '[role="dialog"],[role="alertdialog"],'+
+                  '[role="alert"]');
+                for(var d=0;d<dialogs.length&&d<20;d++){
+                  var dlg=dialogs[d];
+                  if(dlg.offsetParent===null&&
+                     dlg.getClientRects().length===0)continue;
+                  var body=(dlg.innerText||'')
+                    .slice(0,2000).toLowerCase();
+                  if(body.indexOf('waiting for approval')>=0||
+                     body.indexOf('menunggu persetujuan')>=0){
+                    waiting=true;break;
+                  }
+                }
               }
               var composer=!!document.querySelector(
                 'textarea,[contenteditable="true"]');
@@ -17348,7 +17399,7 @@ class MainActivity : AppCompatActivity() {
                 ?: return@evaluateJavascript
             if (account.sleeping) return@evaluateJavascript
             val statusBefore = agentTracker.statusFor(
-                accountId, false
+                accountId, false, System.currentTimeMillis()
             )
             val event = agentTracker.onProbe(
                 accountId,
@@ -17367,7 +17418,10 @@ class MainActivity : AppCompatActivity() {
             // baris di bawah jari pengguna tanpa sebab.
             if (currentTab == DeckTab.ACCOUNTS &&
                 (event != null ||
-                    agentTracker.statusFor(accountId, false) !=
+                    agentTracker.statusFor(
+                        accountId, false,
+                        System.currentTimeMillis()
+                    ) !=
                     statusBefore)
             ) {
                 refreshHub()
@@ -24219,7 +24273,8 @@ class MainActivity : AppCompatActivity() {
                 s("Status agent: ", "Agent status: ") +
                     (agentStatusLabel(
                         agentTracker.statusFor(
-                            account.id, account.sleeping
+                            account.id, account.sleeping,
+                            System.currentTimeMillis()
                         )
                     ) ?: if (account.sleeping) {
                         s("tidur", "sleeping")

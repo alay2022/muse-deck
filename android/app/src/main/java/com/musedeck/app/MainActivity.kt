@@ -468,6 +468,17 @@ class MainActivity : AppCompatActivity() {
     private var roomPageHost: FrameLayout? = null
     private var privacyPage: ScrollView? = null
     private var settingsPage: ScrollView? = null
+    // Keep-alive switch on the Settings page (synced on resume:
+    // the notification Stop action can turn it off externally).
+    private var keepAliveSwitch: SwitchCompat? = null
+    private var suppressKeepAliveSwitch = false
+    // Confirmed-start tracking: a toggle-on / launch retry is
+    // only settled when the foreground service reports that
+    // startForeground actually succeeded (or failed / timed
+    // out). The attempt id invalidates stale timeouts after a
+    // toggle-off/on cycle.
+    private var keepAliveStartPending = false
+    private var keepAliveStartAttempt = 0
     private val navItems = mutableMapOf<DeckTab, FrameLayout>()
     private val navIcons = mutableMapOf<DeckTab, TextView>()
     private val navLabels = mutableMapOf<DeckTab, TextView>()
@@ -1256,6 +1267,47 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    // Izin notifikasi khusus keep-alive: ditolak pun service
+    // tetap jalan, tapi notifikasi permanen (dan tombol Stop-nya)
+    // bisa tersembunyi di Android 13+ — katakan apa adanya.
+    private val keepAlivePermissionLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            toast(
+                if (granted) {
+                    s(
+                        "Izin notifikasi diberikan; notifikasi " +
+                            "permanen keep-alive akan tampil.",
+                        "Notification permission granted; the " +
+                            "permanent keep-alive notification " +
+                            "will show."
+                    )
+                } else {
+                    s(
+                        "Izin notifikasi tidak diberikan. " +
+                            "Keep-alive tetap berjalan, tapi " +
+                            "notifikasi permanen dan tombol " +
+                            "Stop-nya bisa tersembunyi (di " +
+                            "Android 13+ hanya tampil di " +
+                            "pengelola tugas foreground service). " +
+                            "Matikan lewat Setelan, atau izinkan " +
+                            "di Settings HP → Aplikasi → Muse " +
+                            "Deck → Notifikasi.",
+                        "Notification permission was not " +
+                            "granted. Keep-alive still runs, but " +
+                            "its permanent notification and Stop " +
+                            "button may be hidden (on Android " +
+                            "13+ it only shows in the foreground " +
+                            "service task manager). Turn it off " +
+                            "in Settings, or allow it in phone " +
+                            "Settings → Apps → Muse Deck → " +
+                            "Notifications."
+                    )
+                }
+            )
+        }
+
     // Runtime permission Android (RECORD_AUDIO/CAMERA), diminta HANYA
     // setelah pengguna menyetujui dialog izin di dalam aplikasi.
     private val mediaRuntimeLauncher =
@@ -1400,8 +1452,27 @@ class MainActivity : AppCompatActivity() {
             activeAccountId = accounts.first().id
         }
         saveAccounts()
+        // Keep-alive: a retained session (activity destroyed by
+        // swipe-away while the foreground service kept the
+        // process) hands its live account WebViews to this
+        // instance, rebound to this instance's clients/bridges.
+        // Adoption inherits the retained owner's route state
+        // FIRST (see adoptRetainedSession), so a blocked route
+        // never unfreezes behind the overlay and a healthy
+        // verified tunnel is kept instead of torn down.
+        KeepAliveRuntime.currentOwner = this
+        val adoptedRoute = adoptRetainedSession()
+        KeepAliveRuntime.onStopRequested = {
+            runOnUiThread { handleKeepAliveStopRequested() }
+        }
         buildUi()
         renderAccounts()
+        if (store.keepAliveEnabled && !KeepAliveService.running) {
+            startKeepAliveConfirmed(fromToggle = false)
+        }
+        mainHandler.postDelayed(
+            keepAliveScanRunnable, KEEPALIVE_SCAN_MS
+        )
 
         tunnelManager.onTunnelStateChanged = { state ->
             if (state == com.wireguard.android.backend.Tunnel.State.DOWN &&
@@ -1465,12 +1536,63 @@ class MainActivity : AppCompatActivity() {
         val selected = profiles.firstOrNull { it.id == store.selectedProfileId }
         val activeSleeping =
             accounts.firstOrNull { it.id == activeAccountId }?.sleeping == true
-        when (startupRoute(store.vpnDesiredOn, selected != null)) {
-            StartupRoute.CONNECT_SELECTED -> {
-                showAccount(activeAccountId!!, loadHome = false)
-                requestConnect(selected!!)
+        // Adopted retained session: the route state is already
+        // inherited. A healthy verified tunnel (or explicit
+        // direct) is kept as-is — no reconnect, no reload, the
+        // pages never noticed the activity swap. Anything else
+        // was dispatched blocked during adoption and now goes
+        // through the normal reconnect / go-direct path.
+        when (adoptedRoute) {
+            RetainedRouteAction.KEEP_CONNECTED -> {
+                showAccount(
+                    activeAccountId!!,
+                    loadHome = !activeSleeping
+                )
+                startMonitor(vpnState.generation)
             }
-            StartupRoute.FAIL_CLOSED_NO_PROFILE -> {
+            RetainedRouteAction.KEEP_DIRECT -> {
+                showAccount(
+                    activeAccountId!!,
+                    loadHome = !activeSleeping
+                )
+                refreshDirectIp()
+            }
+            RetainedRouteAction.GO_DIRECT -> {
+                showAccount(activeAccountId!!, loadHome = false)
+                onToggleOff()
+            }
+            RetainedRouteAction.RECONNECT_BLOCKED -> {
+                showAccount(activeAccountId!!, loadHome = false)
+                val profile = profiles.firstOrNull {
+                    it.id == vpnState.profileId
+                } ?: selected
+                if (profile != null) {
+                    requestConnect(profile)
+                } else {
+                    dispatch(
+                        VpnEvent.ConnectFail(
+                            s(
+                                "Profil VPN terpilih tidak ditemukan. Trafik " +
+                                    "diblokir supaya IP asli tidak " +
+                                    "bocor. Impor profil .conf, atau " +
+                                    "matikan VPN.",
+                                "The selected VPN profile was not found. " +
+                                    "Traffic is blocked so your real IP " +
+                                    "does not leak. Import a .conf " +
+                                    "profile, or turn the VPN off."
+                            )
+                        )
+                    )
+                }
+            }
+            null -> when (
+                startupRoute(store.vpnDesiredOn, selected != null)
+            ) {
+                StartupRoute.CONNECT_SELECTED -> {
+                    showAccount(activeAccountId!!, loadHome = false)
+                    requestConnect(selected!!)
+                }
+                StartupRoute.FAIL_CLOSED_NO_PROFILE -> {
                 // VPN diinginkan tapi profil terpilih hilang/terhapus:
                 // tetap fail-closed, jangan diam-diam direct.
                 showAccount(activeAccountId!!, loadHome = false)
@@ -1489,12 +1611,13 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
             }
-            StartupRoute.DIRECT -> {
-                showAccount(
-                    activeAccountId!!,
-                    loadHome = !activeSleeping
-                )
-                refreshDirectIp()
+                StartupRoute.DIRECT -> {
+                    showAccount(
+                        activeAccountId!!,
+                        loadHome = !activeSleeping
+                    )
+                    refreshDirectIp()
+                }
             }
         }
         renderState()
@@ -1844,11 +1967,26 @@ class MainActivity : AppCompatActivity() {
         RoomNotifyRuntime.activityResumed = true
         // Hanya WebView yang sedang terpasang (akun tampil) +
         // popup yang resume; akun latar yang terlepas tetap
-        // pause sampai giliran tampil.
+        // pause sampai giliran tampil. (Selagi keep-alive di
+        // latar semua akun di-resume; kembali ke depan, yang
+        // terlepas di-pause lagi di sini.)
         for (web in webViews.values) {
             if (web.parent != null) resumeWebView(web)
+            else pauseWebView(web)
         }
         popupWebView?.let { resumeWebView(it) }
+        // Tombol Stop di notifikasi bisa mematikan keep-alive
+        // selagi aplikasi di latar: samakan switch + hidupkan
+        // lagi service yang dibunuh OEM selagi toggle masih on
+        // (start foreground service hanya boleh dari depan).
+        if (mainUiStarted) {
+            syncKeepAliveSwitch()
+            if (store.keepAliveEnabled &&
+                !KeepAliveService.running
+            ) {
+                startKeepAliveConfirmed(fromToggle = false)
+            }
+        }
         // Kembali ke aplikasi: cek pesan room sekarang juga,
         // tidak menunggu tick berkala berikutnya.
         if (mainUiStarted) triggerRoomNotifyCheck()
@@ -1863,7 +2001,18 @@ class MainActivity : AppCompatActivity() {
         // WebView.onPause tidak menghentikan timer JS halaman —
         // pauseTimers() itu global dan akan membekukan akun
         // aktif juga, jadi tidak dipakai.
-        for (web in webViews.values) pauseWebView(web)
+        // Keep-alive ON adalah pengecualian yang disengaja:
+        // semua akun bangun di-resume supaya halaman + scan
+        // auto-approve benar-benar jalan di latar (biaya
+        // baterai/RAM dinyatakan di Setelan + tour). Popup
+        // login tidak pernah ikut.
+        if (::store.isInitialized && store.keepAliveEnabled &&
+            KeepAliveService.running && !KeepAliveRuntime.stopped
+        ) {
+            for (web in webViews.values) resumeWebView(web)
+        } else {
+            for (web in webViews.values) pauseWebView(web)
+        }
         popupWebView?.let { pauseWebView(it) }
         super.onPause()
     }
@@ -1936,17 +2085,423 @@ class MainActivity : AppCompatActivity() {
             pending.tempFile.delete()
         }
         pendingBlobDownloads.clear()
-        for (web in webViews.values) {
-            (web.parent as? ViewGroup)?.removeView(web)
-            pausedWebViews.remove(web)
-            web.destroy()
+        val retain = ::store.isInitialized &&
+            retainSessionOnDestroy(
+                store.keepAliveEnabled,
+                KeepAliveService.running &&
+                    !KeepAliveRuntime.stopped,
+                mainUiStarted,
+                webViews.isNotEmpty()
+            )
+        if (retain) {
+            // Keep-alive: activity mati (mis. di-swipe dari
+            // Recents) tapi foreground service menjaga proses.
+            // WebView akun TIDAK di-destroy; sesi dititipkan ke
+            // retainedSession dan instance ini tetap menjadi
+            // pemiliknya di latar (bridge auto-approve, monitor
+            // VPN fail-closed, watchdog scan, notifikasi room
+            // semua tetap jalan) sampai instance baru
+            // mengadopsinya atau pengguna menekan Stop.
+            for (web in webViews.values) {
+                (web.parent as? ViewGroup)?.removeView(web)
+            }
+            // Owner only, NO snapshot: the retained owner keeps
+            // running in the background (bridge reports, clicks,
+            // monitor), so adoption must read its LIVE
+            // collections at adoption time — a destroy-time
+            // snapshot would drop everything that happened
+            // while retained.
+            retainedSession = RetainedSession(owner = this)
+            KeepAliveRuntime.currentOwner = this
+            AppLog.log("keepalive_session_retained")
+        } else {
+            for (web in webViews.values) {
+                (web.parent as? ViewGroup)?.removeView(web)
+                pausedWebViews.remove(web)
+                web.destroy()
+            }
+            webViews.clear()
+            pausedWebViews.clear()
+            if (KeepAliveRuntime.currentOwner === this) {
+                KeepAliveRuntime.currentOwner = null
+            }
+            mainHandler.removeCallbacksAndMessages(null)
+            io.shutdownNow()
+            vpnIo.shutdownNow()
         }
-        webViews.clear()
-        pausedWebViews.clear()
+        super.onDestroy()
+    }
+
+    // ---------------- Keep-alive (latar) ----------------
+    // Opt-in, default OFF (Setelan). Foreground service menjaga
+    // proses; WebView akun yang bangun tidak di-pause di latar
+    // dan watchdog native memaksa scan auto-approve berkala
+    // karena timer JS halaman tersembunyi bisa di-throttle
+    // Chromium sampai ~1x/menit. Semua gerbang lama tetap
+    // berlaku: akun tidur, auto-approve mati per akun, dan rute
+    // fail-closed terblokir tidak pernah di-scan/diklik.
+
+    private val keepAliveScanRunnable = object : Runnable {
+        override fun run() {
+            if (!mainUiStarted) return
+            if (store.keepAliveEnabled &&
+                KeepAliveService.running &&
+                !KeepAliveRuntime.stopped && !activityResumed
+            ) {
+                for (account in accounts) {
+                    if (shouldWatchdogScan(
+                            keepAliveEnabled = true,
+                            serviceRunning = true,
+                            keepAliveStopped = false,
+                            activityResumed = false,
+                            routeBlocked = vpnState.blocked,
+                            accountSleeping = account.sleeping,
+                            autoApproveEnabled =
+                                account.autoApprove.enabled,
+                            hasWebView =
+                                webViews[account.id] != null
+                        )
+                    ) {
+                        webViews[account.id]?.evaluateJavascript(
+                            KEEPALIVE_SCAN_SCRIPT, null
+                        )
+                    }
+                }
+            }
+            mainHandler.postDelayed(this, KEEPALIVE_SCAN_MS)
+        }
+    }
+
+    /**
+     * Sesi WebView yang dititipkan activity yang sudah mati.
+     * Owner saja — TANPA snapshot: owner retained tetap jalan
+     * di latar (laporan bridge, klik, monitor VPN), jadi
+     * adopsi membaca koleksi HIDUP owner pada saat adopsi.
+     * Snapshot saat destroy akan membuang semua yang terjadi
+     * selagi retained (klik yang sudah terjadi bisa diklik
+     * lagi, kartu pending hilang).
+     */
+    private class RetainedSession(val owner: MainActivity)
+
+    /**
+     * Adopsi WebView sesi retained ke instance ini.
+     *
+     * Urutan adalah intinya:
+     * 1. Warisi keadaan rute owner (vpnState, baseline IP,
+     *    monitor, TunnelManager yang sama — objek tunnel-nya
+     *    yang dikenal backend WireGuard) SEBELUM
+     *    configureWebView/pushAutoApproveConfig menyentuh
+     *    halaman mana pun. Instance baru lahir DIRECT/tidak
+     *    terblokir; tanpa warisan ini adopsi akan
+     *    resumeTimers() halaman di belakang rute fail-closed
+     *    yang terblokir, memasang isolasi direct, dan startup
+     *    akan membongkar tunnel sehat untuk reconnect.
+     * 2. Rute yang tidak terbukti sehat (terblokir / connecting
+     *    / belum terverifikasi / tunnel mati padahal VPN
+     *    diinginkan / tunnel naik padahal direct dipilih)
+     *    di-dispatch terblokir DULU, timer halaman dibekukan,
+     *    baru halaman diadopsi; startup sesudahnya reconnect /
+     *    go-direct lewat jalur normal. Tunnel naik +
+     *    terverifikasi (atau direct eksplisit) dipertahankan
+     *    apa adanya: tanpa reconnect, tanpa reload.
+     * 3. Koleksi auto-approve + handler dibaca dari owner
+     *    HIDUP saat adopsi, bukan snapshot destroy.
+     * Klien, bridge, dan script document-start lama (terikat
+     * instance mati) dicabut dan dipasang ulang terikat
+     * instance ini sebelum halaman bisa melapor apa pun ke
+     * sini; akun yang sudah dihapus/ditidurkan WebView-nya
+     * di-destroy, tidak dihidupkan lagi.
+     */
+    private fun adoptRetainedSession(): RetainedRouteAction? {
+        val retained = retainedSession ?: return null
+        retainedSession = null
+        val owner = retained.owner
+        if (owner === this) return null
+        // 1. Warisi keadaan rute + monitor owner.
+        vpnState = owner.vpnState
+        lastDirectIp = owner.lastDirectIp
+        lastDirectIpv6 = owner.lastDirectIpv6
+        directIpv6BaselineKnown = owner.directIpv6BaselineKnown
+        intentionalStopAtMs = owner.intentionalStopAtMs
+        vpnWasFailed = owner.vpnWasFailed
+        monitorGeneration = owner.monitorGeneration
+        // Probe owner yang masih terbang hasilnya dibuang
+        // (generation owner dinaikkan saat retire); flag-nya
+        // tidak boleh ikut terbawa atau monitor instance ini
+        // tidak akan pernah probe lagi.
+        monitorProbeInFlight = false
+        lastVoiceAllowed = owner.lastVoiceAllowed
+        lastVoiceRouteKey = owner.lastVoiceRouteKey
+        tunnelManager = owner.tunnelManager
+        autoApproveLog = owner.autoApproveLog.toMutableList()
+        activityLog = owner.activityLog
+        // 3. Koleksi hidup owner saat adopsi.
+        clickedAutoApprove.addAll(owner.clickedAutoApprove)
+        pendingAutoApprove.addAll(owner.pendingAutoApprove)
+        approvedAutoApprove.putAll(owner.approvedAutoApprove)
+        pendingBlobDownloads.putAll(owner.pendingBlobDownloads)
+        pendingDownloadNames.putAll(owner.pendingDownloadNames)
+        val liveWebViews = owner.webViews.toMap()
+        // 2. Putuskan rute + dispatch terblokir sebelum adopsi
+        // halaman bila rute tidak terbukti sehat.
+        val action = retainedRouteAction(
+            status = vpnState.status,
+            vpnDesiredOn = store.vpnDesiredOn,
+            ipVerified = ipVerifiedOk(vpnState, lastDirectIp),
+            tunnelUp = tunnelManager.isUp()
+        )
+        if (action == RetainedRouteAction.RECONNECT_BLOCKED ||
+            action == RetainedRouteAction.GO_DIRECT
+        ) {
+            dispatch(
+                VpnEvent.ConnectStart(
+                    vpnState.profileId ?: "",
+                    vpnState.profileName ?: "",
+                    lastDirectIp
+                )
+            )
+            // Bekukan timer halaman sekarang juga (pauseTimers
+            // global-proses): configureWebView di bawah tidak
+            // akan resumeTimers selagi terblokir, tapi halaman
+            // retained yang timer-nya sedang jalan tidak boleh
+            // sempat jalan di celah adopsi.
+            liveWebViews.values.firstOrNull()?.pauseTimers()
+        }
+        for ((accountId, web) in liveWebViews) {
+            val account = accounts.firstOrNull { it.id == accountId }
+            (web.parent as? ViewGroup)?.removeView(web)
+            owner.isolationHandlers[web]?.remove()
+            owner.downloadNameHandlers[web]?.remove()
+            owner.autoApproveHandlers[web]?.remove()
+            if (account == null || account.sleeping) {
+                web.destroy()
+                continue
+            }
+            web.removeJavascriptInterface("MuseDeckApprove")
+            web.removeJavascriptInterface("MuseDeckDownload")
+            webViews[accountId] = web
+            if (web in owner.pausedWebViews) {
+                pausedWebViews.add(web)
+            }
+            owner.appliedIsolationScript[web]?.let {
+                appliedIsolationScript[web] = it
+            }
+            configureWebView(web, accountId)
+            pushAutoApproveConfig(account)
+        }
+        if (vpnState.blocked) stopAllLoading()
+        owner.retireAfterAdoption(keepTunnelCallback = true)
+        AppLog.log("keepalive_session_adopted route=$action")
+        return action
+    }
+
+    /** Instance mati yang sesinya sudah diadopsi: berhenti total. */
+    private fun retireAfterAdoption(
+        keepTunnelCallback: Boolean = false
+    ) {
+        stopMonitor()
+        // Naikkan generation: hasil async owner (connect/monitor
+        // yang masih terbang) harus gagal cek isCurrent, bukan
+        // dispatch/reload halaman yang sudah diadopsi instance
+        // lain dengan keadaan basi.
+        vpnState = vpnState.copy(
+            generation = vpnState.generation + 1
+        )
+        if (!keepTunnelCallback &&
+            ::tunnelManager.isInitialized
+        ) {
+            tunnelManager.onTunnelStateChanged = null
+        }
+        // Laporan bridge yang sudah antre TIDAK ikut terbuang:
+        // bridge memposting ke KeepAliveRuntime.bridgeHandler
+        // (handler bersama) dan dirutekan ke currentOwner saat
+        // jalan, bukan handler instance ini.
         mainHandler.removeCallbacksAndMessages(null)
         io.shutdownNow()
         vpnIo.shutdownNow()
-        super.onDestroy()
+    }
+
+    /**
+     * Stop ditekan di notifikasi permanen. Service sudah
+     * menaikkan flag stopped + menyimpan toggle OFF sebelum
+     * memanggil ini, jadi klik/laporan yang antre sesudah
+     * Stop tergerbang di eval (keepAliveClickBlocked); di
+     * sini keadaan latar dibongkar: sesi retained di-destroy
+     * (tidak boleh ada approve sesudah Stop), activity hidup
+     * yang di latar kembali mem-pause WebView-nya.
+     */
+    private fun handleKeepAliveStopRequested() {
+        syncKeepAliveSwitch()
+        if (isDestroyed) {
+            if (retainedSession?.owner === this) {
+                retainedSession = null
+            }
+            if (KeepAliveRuntime.currentOwner === this) {
+                KeepAliveRuntime.currentOwner = null
+            }
+            for (web in webViews.values) {
+                (web.parent as? ViewGroup)?.removeView(web)
+                web.destroy()
+            }
+            webViews.clear()
+            pausedWebViews.clear()
+            retireAfterAdoption()
+            AppLog.log("keepalive_retained_session_destroyed")
+        } else if (!activityResumed) {
+            for (web in webViews.values) pauseWebView(web)
+        }
+    }
+
+    private fun syncKeepAliveSwitch() {
+        val switch = keepAliveSwitch ?: return
+        val enabled = ::store.isInitialized && store.keepAliveEnabled
+        if (switch.isChecked != enabled) {
+            suppressKeepAliveSwitch = true
+            switch.isChecked = enabled
+            suppressKeepAliveSwitch = false
+        }
+    }
+
+    /**
+     * Start keep-alive and settle ONLY on confirmed
+     * startForeground success/failure (service callback), with
+     * a timeout so a start that never confirms cannot claim
+     * success either. Failure stores the toggle OFF and says
+     * so honestly; success from the toggle toasts + asks the
+     * notification permission, launch/resume retries settle
+     * silently on success.
+     */
+    private fun startKeepAliveConfirmed(fromToggle: Boolean) {
+        if (keepAliveStartPending) return
+        keepAliveStartPending = true
+        val attempt = ++keepAliveStartAttempt
+        var settled = false
+        fun settle(started: Boolean) {
+            if (settled || attempt != keepAliveStartAttempt) return
+            settled = true
+            keepAliveStartPending = false
+            // Instance lain sudah mengambil alih (adopsi): start
+            // ini bukan lagi urusan instance ini.
+            if (KeepAliveRuntime.currentOwner !== this) return
+            if (isDestroyed) {
+                // Activity mati sebelum start terkonfirmasi:
+                // sesi tidak di-retain (service belum running
+                // saat destroy), jadi halaman sudah hancur —
+                // service yang baru naik tidak boleh mengklaim
+                // keep-alive jalan tanpa halaman.
+                if (started) {
+                    store.keepAliveEnabled = false
+                    KeepAliveService.stop(this)
+                }
+                return
+            }
+            if (started && KeepAliveService.running) {
+                syncKeepAliveSwitch()
+                if (!activityResumed) {
+                    for (web in webViews.values) resumeWebView(web)
+                }
+                if (fromToggle) {
+                    toast(
+                        s(
+                            "Keep-alive nyala: akun bangun + " +
+                                "auto-approve tetap jalan sesudah " +
+                                "aplikasi ditutup/di-swipe. " +
+                                "Notifikasi permanen tampil; " +
+                                "matikan di sini atau tombol Stop " +
+                                "di notifikasi itu.",
+                            "Keep-alive on: awake accounts + " +
+                                "auto-approve keep running after " +
+                                "you close/swipe the app away. A " +
+                                "permanent notification shows; " +
+                                "turn it off here or with its " +
+                                "Stop button."
+                        )
+                    )
+                    if (Build.VERSION.SDK_INT >= 33 &&
+                        ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        keepAlivePermissionLauncher.launch(
+                            Manifest.permission.POST_NOTIFICATIONS
+                        )
+                    }
+                }
+            } else {
+                store.keepAliveEnabled = false
+                syncKeepAliveSwitch()
+                if (!activityResumed) {
+                    for (web in webViews.values) pauseWebView(web)
+                }
+                toast(
+                    s(
+                        "✗ Android menolak memulai layanan latar. " +
+                            "Keep-alive tetap mati; coba lagi.",
+                        "✗ Android refused to start the " +
+                            "background service. Keep-alive stays " +
+                            "off; try again."
+                    )
+                )
+            }
+        }
+        KeepAliveService.start(this) { started ->
+            runOnUiThread { settle(started) }
+        }
+        mainHandler.postDelayed({
+            if (settled || attempt != keepAliveStartAttempt) {
+                return@postDelayed
+            }
+            when {
+                KeepAliveService.running -> settle(true)
+                store.keepAliveEnabled -> {
+                    // Tidak pernah terkonfirmasi: jangan klaim
+                    // nyala. Matikan service yang mungkin baru
+                    // naik belakangan (toggle OFF membuatnya
+                    // stopSelf di onStartCommand).
+                    KeepAliveService.stop(this)
+                    settle(false)
+                }
+                else -> {
+                    // Toggle sudah dimatikan pengguna selagi
+                    // menunggu: diam, bukan toast gagal.
+                    settled = true
+                    keepAliveStartPending = false
+                }
+            }
+        }, KEEPALIVE_START_TIMEOUT_MS)
+    }
+
+    private fun onKeepAliveToggleChanged(checked: Boolean) {
+        if (suppressKeepAliveSwitch) return
+        if (checked) {
+            store.keepAliveEnabled = true
+            // Sukses hanya sesudah startForeground terkonfirmasi
+            // (startKeepAliveConfirmed): toast nyala + izin
+            // notifikasi menunggu konfirmasi itu.
+            startKeepAliveConfirmed(fromToggle = true)
+        } else {
+            store.keepAliveEnabled = false
+            // Batalkan konfirmasi start yang masih menunggu:
+            // callback/timeout basi tidak boleh menghidupkan
+            // lagi toggle atau toast gagal sesudah pengguna
+            // mematikan sendiri. Flag stopped menggerbang klik
+            // latar yang antre, sama seperti Stop notifikasi.
+            keepAliveStartAttempt++
+            keepAliveStartPending = false
+            KeepAliveRuntime.clearPendingStartCallbacks()
+            KeepAliveService.stop(this)
+            toast(
+                s(
+                    "Keep-alive mati. Menutup aplikasi sekarang " +
+                        "menghentikan akun + auto-approve di latar " +
+                        "seperti biasa.",
+                    "Keep-alive off. Closing the app now stops " +
+                        "background accounts + auto-approve as " +
+                        "usual."
+                )
+            )
+        }
     }
 
     // ---------------- UI ----------------
@@ -3337,6 +3892,78 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(10), dp(16), dp(24))
         }
         content.addView(pageTitle(s("Setelan", "Settings")))
+        // Keep-alive card: the one background switch, with its
+        // cost and exits stated where the user flips it.
+        val keepAliveCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(card, 14, hairline)
+            setPadding(dp(12), dp(6), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        keepAliveSwitch = SwitchCompat(this).apply {
+            text = s(
+                "Tetap berjalan di latar (keep-alive)",
+                "Keep running in background (keep-alive)"
+            )
+            textSize = 16f
+            setTextColor(ink)
+            setTypeface(typeface, Typeface.BOLD)
+            minHeight = dp(52)
+            isSingleLine = false
+            ellipsize = null
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            isChecked = store.keepAliveEnabled
+            setOnCheckedChangeListener { _, checked ->
+                onKeepAliveToggleChanged(checked)
+            }
+        }
+        keepAliveCard.addView(keepAliveSwitch)
+        keepAliveCard.addView(
+            label(
+                s(
+                    "Mati secara bawaan. Kalau nyala: akun yang " +
+                        "bangun dan auto-approve-nya tetap jalan " +
+                        "sesudah kamu menutup aplikasi atau " +
+                        "menggesernya dari Recents, dengan " +
+                        "notifikasi permanen (ketuk = buka " +
+                        "aplikasi). Biayanya baterai + RAM: tiap " +
+                        "akun bangun adalah satu halaman Muse " +
+                        "hidup, jadi tidurkan akun yang tidak " +
+                        "perlu jalan. Berhenti kapan saja: matikan " +
+                        "switch ini atau tombol Stop di " +
+                        "notifikasi. Force-stop dari Settings HP " +
+                        "selalu membunuhnya, dan penghemat baterai " +
+                        "sebagian HP bisa tetap membunuhnya saat " +
+                        "di-swipe. Tanpa izin notifikasi, " +
+                        "keep-alive tetap jalan tapi notifikasi " +
+                        "permanennya bisa tersembunyi.",
+                    "Off by default. When on: awake accounts and " +
+                        "their auto-approve keep running after " +
+                        "you close the app or swipe it away from " +
+                        "Recents, with a permanent notification " +
+                        "(tap = open the app). It costs battery " +
+                        "+ RAM: each awake account is one live " +
+                        "Muse page, so sleep accounts that do " +
+                        "not need to run. Stop any time: turn " +
+                        "this switch off or use the " +
+                        "notification's Stop button. Force-stop " +
+                        "from phone Settings always kills it, " +
+                        "and some phones' battery savers may " +
+                        "still kill it on swipe-away. Without " +
+                        "notification permission, keep-alive " +
+                        "still runs but its permanent " +
+                        "notification may be hidden."
+                ),
+                13f, color = inkSecondary
+            ).apply { isSingleLine = false; ellipsize = null }
+        )
+        content.addView(keepAliveCard)
         val rows: List<Pair<String, () -> Unit>> = listOf(
             s(
                 "VPN & jalur internet", "VPN & internet route"
@@ -18917,6 +19544,37 @@ class MainActivity : AppCompatActivity() {
                     "Handoff) fill the message box — they do " +
                     "not send by themselves."
             )
+        ),
+        TourStep(
+            s(
+                "Yang baru: tetap berjalan di latar",
+                "What's new: keep running in background"
+            ),
+            s(
+                "Auto-approve biasanya berhenti saat aplikasi " +
+                    "ditutup. Switch baru di tab Setelan ini, " +
+                    "\"Tetap berjalan di latar (keep-alive)\", " +
+                    "membuat akun yang bangun + auto-approve " +
+                    "tetap jalan sesudah aplikasi ditutup atau " +
+                    "di-swipe dari Recents, dengan notifikasi " +
+                    "permanen. Mati secara bawaan karena " +
+                    "memakai baterai + RAM (tiap akun bangun = " +
+                    "satu halaman hidup). Berhenti: matikan " +
+                    "switch-nya atau tombol Stop di " +
+                    "notifikasi; force-stop selalu " +
+                    "membunuhnya.",
+                "Auto-approve normally stops when the app is " +
+                    "closed. The new switch on this Settings " +
+                    "tab, \"Keep running in background " +
+                    "(keep-alive)\", keeps awake accounts + " +
+                    "auto-approve running after you close the " +
+                    "app or swipe it away from Recents, with " +
+                    "a permanent notification. Off by default " +
+                    "because it uses battery + RAM (each " +
+                    "awake account = one live page). Stop it " +
+                    "with the switch or the notification's " +
+                    "Stop button; force-stop always kills it."
+            )
         )
     )
 
@@ -19161,7 +19819,46 @@ class MainActivity : AppCompatActivity() {
             )
         ),
         TourStep(
-            s("10. Unduhan, Setelan, lalu selesai", "10. Downloads, Settings, then done"),
+            s(
+                "10. Tetap berjalan di latar (keep-alive)",
+                "10. Keep running in background (keep-alive)"
+            ),
+            s(
+                "Auto-approve biasanya berhenti saat aplikasi " +
+                    "ditutup. Switch \"Tetap berjalan di latar " +
+                    "(keep-alive)\" di tab Setelan ini membuat " +
+                    "akun yang bangun + auto-approve tetap " +
+                    "jalan sesudah aplikasi ditutup atau " +
+                    "di-swipe dari Recents, dengan notifikasi " +
+                    "permanen (ketuk = buka aplikasi). Mati " +
+                    "secara bawaan karena memakai baterai + " +
+                    "RAM: tiap akun bangun adalah satu halaman " +
+                    "Muse hidup, jadi tidurkan akun yang tidak " +
+                    "perlu jalan. Berhenti kapan saja lewat " +
+                    "switch ini atau tombol Stop di " +
+                    "notifikasi; force-stop dari Settings HP " +
+                    "selalu membunuhnya, dan penghemat baterai " +
+                    "sebagian HP bisa tetap membunuhnya saat " +
+                    "di-swipe.",
+                "Auto-approve normally stops when the app is " +
+                    "closed. The \"Keep running in background " +
+                    "(keep-alive)\" switch on this Settings " +
+                    "tab keeps awake accounts + auto-approve " +
+                    "running after you close the app or swipe " +
+                    "it away from Recents, with a permanent " +
+                    "notification (tap = open the app). Off " +
+                    "by default because it uses battery + " +
+                    "RAM: each awake account is one live Muse " +
+                    "page, so sleep accounts that do not need " +
+                    "to run. Stop any time with this switch " +
+                    "or the notification's Stop button; " +
+                    "force-stop from phone Settings always " +
+                    "kills it, and some phones' battery " +
+                    "savers may still kill it on swipe-away."
+            )
+        ),
+        TourStep(
+            s("11. Unduhan, Setelan, lalu selesai", "11. Downloads, Settings, then done"),
             s(
                 "Setelan > Unduhan & folder berisi daftar unduhanmu (nama + folder tujuan selalu disebut). Tab Setelan " +
                     "ini berisi semuanya: Jalur internet, " +
@@ -19398,6 +20095,27 @@ class MainActivity : AppCompatActivity() {
             TourTarget.SETTINGS -> {
                 showTab(DeckTab.SETTINGS)
                 settingsPage?.let { highlightTourTarget(it) }
+            }
+            TourTarget.SETTINGS_KEEPALIVE -> {
+                showTab(DeckTab.SETTINGS)
+                // Switch-nya sendiri, bukan seluruh halaman
+                // Setelan; halaman hanya fallback bila switch
+                // belum terbangun.
+                val target = keepAliveSwitch ?: settingsPage
+                target?.let { highlightTourTarget(it) }
+                // Switch bisa di bawah lipatan scroll Setelan:
+                // gulir sampai terlihat, sorotan di luar layar
+                // sama saja tidak menunjuk apa-apa.
+                keepAliveSwitch?.post {
+                    keepAliveSwitch?.requestRectangleOnScreen(
+                        android.graphics.Rect(
+                            0, 0,
+                            keepAliveSwitch?.width ?: 0,
+                            keepAliveSwitch?.height ?: 0
+                        ),
+                        false
+                    )
+                }
             }
             TourTarget.PRIVACY_VPN -> {
                 showTab(DeckTab.PRIVACY)
@@ -21025,8 +21743,16 @@ class MainActivity : AppCompatActivity() {
             if (kind !in setOf("card", "clicked", "click-missed", "gone")) {
                 return
             }
-            mainHandler.post {
-                handleAutoApproveReport(accountId, kind, json)
+            // Handler bersama + rute ke pemilik saat ini saat
+            // laporan JALAN, bukan instance yang menerima:
+            // laporan yang antre sebelum adopsi retained
+            // ditangani pengadopsi dengan koleksi hasil adopsi,
+            // dan retire owner lama (yang membuang antrean
+            // handler-nya sendiri) tidak membuang laporan ini.
+            KeepAliveRuntime.bridgeHandler.post {
+                val owner = KeepAliveRuntime.currentOwner
+                    ?: this@MainActivity
+                owner.handleAutoApproveReport(accountId, kind, json)
             }
         }
     }
@@ -21064,6 +21790,9 @@ class MainActivity : AppCompatActivity() {
         val host = web?.url?.let { Uri.parse(it).host }
         if (account == null || !account.autoApprove.enabled ||
             account.sleeping || vpnState.blocked ||
+            keepAliveClickBlocked(
+                KeepAliveRuntime.stopped, activityResumed
+            ) ||
             web == null || !isMuseHost(host)
         ) {
             // Ditolak gerbang: buang entri approved supaya kartu
@@ -21091,6 +21820,12 @@ class MainActivity : AppCompatActivity() {
     /** Nilai ulang kartu pending sesudah perubahan kepercayaan. */
     private fun reevaluatePendingAutoApprove(account: Account) {
         if (account.sleeping || vpnState.blocked) return
+        if (keepAliveClickBlocked(
+                KeepAliveRuntime.stopped, activityResumed
+            )
+        ) {
+            return
+        }
         val toClick = mutableListOf<
             Pair<PendingApprovalCard, AutoApproveMatchedBy>>()
         val iterator = pendingAutoApprove.iterator()
@@ -21151,6 +21886,16 @@ class MainActivity : AppCompatActivity() {
                 // ini benar muse.ai. Chat diambil dari URL
                 // WebView sendiri, tidak pernah dari payload.
                 if (account.sleeping || vpnState.blocked) return
+                // Stop keep-alive ditekan: laporan kartu yang
+                // antre dari latar tidak boleh jadi klik
+                // sesudah Stop. (clicked/gone tetap diproses:
+                // itu catatan klik yang sudah terjadi.)
+                if (keepAliveClickBlocked(
+                        KeepAliveRuntime.stopped, activityResumed
+                    )
+                ) {
+                    return
+                }
                 if (!account.autoApprove.enabled) return
                 val web = webViews[accountId] ?: return
                 val uri = web.url?.let { Uri.parse(it) } ?: return
@@ -25128,6 +25873,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        // Sesi keep-alive yang dititipkan activity mati (swipe-
+        // away) untuk diadopsi instance berikutnya. Hanya hidup
+        // selagi proses hidup; force-stop membuangnya.
+        private var retainedSession: RetainedSession? = null
+        private const val KEEPALIVE_SCAN_MS = 15_000L
+        private const val KEEPALIVE_START_TIMEOUT_MS = 5_000L
         const val EXTRA_SHORTCUT_ACCOUNT_ID = "open_account_id"
         private const val ACTION_OPEN_ACCOUNT =
             "com.musedeck.app.OPEN_ACCOUNT"

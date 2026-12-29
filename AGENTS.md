@@ -94,6 +94,41 @@ updating must never be forced through onboarding.
   Combined marked cap is 32 buttons. Keep the
   Rust/Kotlin/page keyword lists and finder core in sync
   (tests/auto-approve.test.mjs).
+- Tray keep-alive (desktop, `close_to_tray`, opt-in default
+  off): closing hides to tray only when opted in AND a tray
+  icon exists (`close_action`) — no tray means quit, never an
+  invisible app; single-instance relaunch, first-hide
+  notification, tray menu Show (Windows left-click also
+  restores; macOS/Linux left-click opens/no-ops to the menu —
+  copy must name menu Show, never unqualified left-click) and
+  macOS Dock Reopen all restore the window; tray Quit is the
+  only full exit and says it stops auto-approve. A failed
+  `window.hide()` must not fire the tray notice. Hidden-page
+  throttling must not stall auto-approve: Windows args carry
+  the anti-throttling/occlusion flags (identical for every
+  webview, see `WINDOWS_BROWSER_ARGS_BASE`) and the monitor
+  loop pokes the page scan (`__museDeckAutoApprovePoke`,
+  non-forced) while hidden/minimized, unlocked, route
+  allowed, awake+opted-in accounts only. The Windows flags
+  are unconditional, so copy (setting + tour, EN/ID) states
+  the RAM/battery cost applies to background accounts
+  generally while the app runs, not only in the tray, and
+  how to quit fully.
+- Android keep-alive (`KeepAlive.kt`, opt-in default off):
+  foreground service (`specialUse`) + permanent notification
+  with Stop; awake accounts + auto-approve survive
+  close/swipe-away, watchdog pokes the scan in background.
+  Toggle success/retained session require the service to
+  have actually started (`startForeground` confirmed; a
+  failed start stores the toggle OFF and says so). Adoption
+  inherits the retained owner's live route state +
+  collections before rebinding pages: healthy verified
+  tunnel kept without reconnect/reload, blocked route
+  dispatched blocked first so timers stay frozen. Stop
+  gates queued background clicks (no click after Stop);
+  gates (sleeping / opt-out / blocked) unchanged. Copy
+  (setting + tour, EN/ID) states battery/RAM cost, Stop,
+  force-stop and OEM-kill limits.
 - Folders/projects (`src-tauri/src/organize.rs`, Android
   `Organize.kt`): folders group accounts (deleting one ungroups,
   never deletes accounts); projects hold saved side chats

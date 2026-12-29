@@ -76,6 +76,30 @@ const STATUS_STRIP_HEIGHT: f64 = 22.0;
 /// header matches the spoofed navigator.language; changing the
 /// language setting therefore needs an app restart to update the
 /// header (the JS-visible language updates immediately).
+///
+/// Keep-alive flags: auto-approve is on by default for every
+/// account, including the ones whose webview is hidden behind
+/// the active account, and close-to-tray hides the whole window
+/// while agents keep working. Stock Chromium throttles exactly
+/// that case: hidden-page timers clamp to ~1/min after five
+/// minutes (intensive throttling), occluded windows stop being
+/// treated as live, and background renderers get deprioritised —
+/// an approval card could sit unscanned for a minute or more.
+/// `--disable-background-timer-throttling`,
+/// `--disable-backgrounding-occluded-windows`,
+/// `--disable-renderer-backgrounding` and dropping
+/// `CalculateNativeWinOcclusion` keep hidden account pages on
+/// their normal cadence. These args are unconditional — they
+/// apply to background (non-active) accounts whenever the app
+/// is running on Windows, tray toggle on or off, window
+/// visible or not — so the cost (RAM stays resident,
+/// CPU/battery while agents stream) applies to background
+/// accounts generally, not only while hidden in the tray.
+/// That is stated in the close-to-tray setting + tour copy;
+/// the native keep-alive
+/// poke in `monitor_loop` covers macOS/Linux, where WebKit has
+/// no equivalent switch. These flags are part of the identical
+/// args every webview shares — never per-webview.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 // No --webrtc-ip-handling-policy: disable_non_proxied_udp (Mode 4)
 // suppresses TCP host candidates too, leaving voice calls with
@@ -83,8 +107,7 @@ const STATUS_STRIP_HEIGHT: f64 = 22.0;
 // wrapper strips every UDP candidate/STUN before native sees
 // them, so UDP never leaves; TCP media may go direct (DWYOR,
 // stated in the UI copy).
-const WINDOWS_BROWSER_ARGS_BASE: &str =
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-quic";
+const WINDOWS_BROWSER_ARGS_BASE: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-quic --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding";
 
 /// wry drops `proxy_url()` on Windows once additional browser args
 /// are set (issue #3: account pages bypassed the VPN while the app
@@ -119,6 +142,18 @@ mod windows_browser_args_tests {
                 "missing --proxy-server for {lang:?}: {args}"
             );
             assert!(args.contains("--disable-quic"));
+            // Keep-alive: hidden account pages / tray-hidden
+            // window must not fall into Chromium's intensive
+            // timer throttling or occlusion backgrounding, or
+            // auto-approve scans stall while agents work.
+            for flag in [
+                "CalculateNativeWinOcclusion",
+                "--disable-background-timer-throttling",
+                "--disable-backgrounding-occluded-windows",
+                "--disable-renderer-backgrounding",
+            ] {
+                assert!(args.contains(flag), "missing {flag} for {lang:?}: {args}");
+            }
         }
     }
 }
@@ -322,6 +357,12 @@ struct AppState {
     emit_worker_active: AtomicBool,
     save_generation: AtomicU64,
     save_worker_active: AtomicBool,
+    /// The "still running in the tray" notification fires once
+    /// per session, on the first close-to-tray hide: enough to
+    /// teach where the app went and how to quit fully (and a
+    /// rescue path on desktops that build a tray icon but never
+    /// display it), without nagging on every close.
+    tray_hide_notified: AtomicBool,
     /// In-flight auto-invite page probes/sends, keyed by the
     /// one-shot nonce embedded in the eval'd script. The value
     /// binds the nonce to its account: a signal arriving from a
@@ -448,6 +489,10 @@ struct Snapshot {
     zoom: f64,
     check_updates: bool,
     close_to_tray: bool,
+    /// A tray icon actually exists. When false, close-to-tray
+    /// cannot hide the window (closing quits instead) and the
+    /// settings copy must say so instead of promising a tray.
+    tray_available: bool,
     hotkey: String,
     lock_enabled: bool,
     auto_lock_minutes: u32,
@@ -748,6 +793,45 @@ fn refresh_auto_approve(app: &AppHandle, account_id: &str) {
     };
     if let Some(webview) = app.get_webview(&account_label(account_id)) {
         let _ = webview.eval(autoapprove::update_script(enabled, test_home_active()));
+    }
+}
+
+/// Drive the auto-approve scan from native code while the main
+/// window is hidden to tray / minimized (see `monitor_loop`).
+/// Only awake, opted-in accounts are poked, and only while the
+/// gates could open — a locked or fail-closed app stays quiet.
+fn poke_auto_approve_keep_alive(app: &AppHandle) {
+    let Some(window) = app.get_window("main") else {
+        return;
+    };
+    // An unreadable visibility state must not turn into a
+    // permanent poke loop: treat it as visible (page timers
+    // authoritative) rather than hidden.
+    let visible = window.is_visible().unwrap_or(true);
+    let minimized = window.is_minimized().unwrap_or(false);
+    let state = app.state::<AppState>();
+    let locked = *state.locked.lock().unwrap();
+    let traffic_allowed = state.machine.lock().unwrap().traffic_allowed();
+    if !keep_alive_poke_due(visible, minimized, locked, traffic_allowed) {
+        return;
+    }
+    let targets: Vec<String> = {
+        let store = state.store.lock().unwrap();
+        keep_alive_targets(
+            store
+                .state
+                .accounts
+                .iter()
+                .map(|a| (a.id.as_str(), a.sleeping, a.auto_approve.enabled)),
+        )
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+    };
+    for account_id in targets {
+        if let Some(webview) = app.get_webview(&account_label(&account_id)) {
+            let _ = webview.eval(autoapprove::poke_script());
+        }
     }
 }
 
@@ -1150,6 +1234,7 @@ fn snapshot(app: &AppHandle) -> Snapshot {
         zoom: store.state.zoom,
         check_updates: store.state.check_updates,
         close_to_tray: store.state.close_to_tray,
+        tray_available: app.tray_by_id("main").is_some(),
         hotkey: store.state.hotkey.clone(),
         lock_enabled: store.state.lock_enabled,
         auto_lock_minutes: store.state.auto_lock_minutes,
@@ -2458,20 +2543,97 @@ fn ui_lang(store: &Store) -> &'static str {
     }
 }
 
+/// What the window close button does. Close-to-tray is opt-in
+/// (default off); even when opted in, a missing tray icon means
+/// quit — the app must never hide into invisibility with no way
+/// back (Linux without a StatusNotifier host). Relaunching the
+/// app (single-instance) and the first-hide notification are
+/// the extra rescue paths for a tray that exists but is not
+/// displayed by the desktop.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CloseAction {
+    HideToTray,
+    Quit,
+}
+
+fn close_action(close_to_tray: bool, tray_available: bool) -> CloseAction {
+    if close_to_tray && tray_available {
+        CloseAction::HideToTray
+    } else {
+        CloseAction::Quit
+    }
+}
+
+/// Whether the native keep-alive poke is due: the main window
+/// is hidden (tray) or minimized, so page timers may be
+/// throttled by the engine, and the auto-approve gates could
+/// actually open (unlocked, route traffic allowed). While the
+/// window is visible the page's own interval is authoritative
+/// and the poke would only add scans; while locked/blocked a
+/// scan cannot click anyway, so poking would burn battery for
+/// nothing.
+fn keep_alive_poke_due(
+    window_visible: bool,
+    window_minimized: bool,
+    locked: bool,
+    traffic_allowed: bool,
+) -> bool {
+    (!window_visible || window_minimized) && !locked && traffic_allowed
+}
+
+/// Accounts the keep-alive poke may wake: awake and with
+/// auto-approve on. Sleeping accounts have no live page to
+/// scan, and an opted-out account must not be scanned at all.
+fn keep_alive_targets<'a>(
+    accounts: impl IntoIterator<Item = (&'a str, bool, bool)>,
+) -> Vec<&'a str> {
+    accounts
+        .into_iter()
+        .filter(|(_, sleeping, enabled)| !sleeping && *enabled)
+        .map(|(id, _, _)| id)
+        .collect()
+}
+
+/// First-hide notification copy (title, body) in the app UI
+/// language: hiding to tray keeps auto-approve/agents running,
+/// says how to restore (tray menu Show — left-click only
+/// restores on Windows; macOS/Linux open the menu) and how to
+/// quit fully, and states the RAM/battery cost.
+fn tray_hide_notice(lang: &str) -> (&'static str, &'static str) {
+    if lang == "id" {
+        (
+            "Muse Deck masih berjalan di tray",
+            "Auto-approve dan agenmu tetap berjalan. Untuk menampilkan jendela lagi, pilih Tampilkan Muse Deck dari menu ikon tray (atau buka lagi aplikasinya). Untuk keluar sepenuhnya, pilih Keluar sepenuhnya (hentikan auto-approve) dari menu itu. Selama berjalan di tray, aplikasi memakai RAM dan baterai.",
+        )
+    } else {
+        (
+            "Muse Deck is still running in the tray",
+            "Auto-approve and your agents keep running. To bring the window back, choose Show Muse Deck from the tray icon menu (or reopen the app). To quit fully, choose Quit fully (stop auto-approve) from that menu. While it runs in the tray it uses RAM and battery.",
+        )
+    }
+}
+
 /// Tray menu labels in the app UI language: show / toggle VPN /
 /// lock now / quit. The tray is shell UI, so it follows
 /// ui_language like every other shell string — never the
-/// privacy-isolation language pages see.
+/// privacy-isolation language pages see. Quit spells out that
+/// it stops auto-approve: with close-to-tray on, this menu item
+/// is the only full exit, so it must not read as "close".
 fn tray_labels(lang: &str) -> [&'static str; 4] {
     if lang == "id" {
         [
             "Tampilkan Muse Deck",
             "Nyalakan atau matikan VPN",
             "Kunci sekarang",
-            "Keluar",
+            "Keluar sepenuhnya (hentikan auto-approve)",
         ]
     } else {
-        ["Show Muse Deck", "Toggle VPN", "Lock now", "Quit"]
+        [
+            "Show Muse Deck",
+            "Toggle VPN",
+            "Lock now",
+            "Quit fully (stop auto-approve)",
+        ]
     }
 }
 
@@ -7869,6 +8031,19 @@ fn monitor_loop(app: AppHandle) {
             if tick.is_multiple_of(900) {
                 clear_page_caches(&app);
             }
+            // Keep-alive poke (~every 6s): while the window is
+            // hidden to tray or minimized, hidden-page timers /
+            // requestIdleCallback may be throttled by the engine
+            // (Chromium intensive throttling, WebKit suspension),
+            // so the auto-approve scan is driven from this native
+            // clock instead. The page scan keeps its own hidden
+            // cadence and enabled check; gates are re-checked in
+            // Rust before any click. Windows also gets the
+            // anti-throttling browser args, but the poke is the
+            // cross-platform guarantee.
+            if tick.is_multiple_of(3) {
+                poke_auto_approve_keep_alive(&app);
+            }
             let state = app.state::<AppState>();
             // Radar: derived stuck appears with time alone, so push
             // a snapshot at the crossing instead of waiting for an
@@ -8154,12 +8329,13 @@ pub fn run() {
         // Single instance: a second launch focuses the running app
         // instead of opening a rival copy that would clobber
         // state.json/vault.json on its next save.
+        // Relaunching while hidden to tray restores the window:
+        // the rescue path when the tray icon is not displayed
+        // (some Linux desktops) — the app can never be trapped
+        // invisible while this and the first-hide notification
+        // exist.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -8293,6 +8469,7 @@ pub fn run() {
                 emit_worker_active: AtomicBool::new(false),
                 save_generation: AtomicU64::new(0),
                 save_worker_active: AtomicBool::new(false),
+                tray_hide_notified: AtomicBool::new(false),
                 auto_invite_pending: Mutex::new(std::collections::HashMap::new()),
                 auto_invite_busy: Mutex::new(std::collections::HashSet::new()),
                 #[cfg(target_os = "windows")]
@@ -8395,17 +8572,72 @@ pub fn run() {
                             fit_shell(&app_handle, &window_clone);
                         }
                         tauri::WindowEvent::CloseRequested { api, .. } => {
-                            // Close-to-tray is opt-in (default off):
-                            // only hide instead of quitting when the
-                            // user enabled it and a tray icon exists.
+                            // Close-to-tray keep-alive is opt-in
+                            // (default off): only hide instead of
+                            // quitting when the user enabled it
+                            // and a tray icon exists. No tray =
+                            // quit, never an invisible app. While
+                            // hidden, account webviews stay alive
+                            // and the monitor loop pokes the
+                            // auto-approve scan (see
+                            // poke_auto_approve_keep_alive).
                             let state = app_handle.state::<AppState>();
-                            let close_to_tray = {
+                            let (close_to_tray, lang, notifications_enabled) = {
                                 let store = state.store.lock().unwrap();
-                                store.state.close_to_tray
+                                (
+                                    store.state.close_to_tray,
+                                    ui_lang(&store),
+                                    store.state.notifications_enabled,
+                                )
                             };
-                            if close_to_tray && app_handle.tray_by_id("main").is_some() {
+                            let tray_available = app_handle.tray_by_id("main").is_some();
+                            if close_action(close_to_tray, tray_available)
+                                == CloseAction::HideToTray
+                            {
                                 api.prevent_close();
-                                let _ = window_clone.hide();
+                                if let Err(e) = window_clone.hide() {
+                                    // Hide failed: the window is
+                                    // still visible, so the
+                                    // "still running in the tray"
+                                    // notice must NOT fire (and
+                                    // its once-per-session mark
+                                    // stays unspent). Say what
+                                    // happened instead.
+                                    set_message(
+                                        &app_handle,
+                                        Some(if lang == "id" {
+                                            format!(
+                                                "Jendela gagal disembunyikan ke tray ({e}); aplikasi tetap terbuka. Coba lagi, atau keluar lewat menu ikon tray."
+                                            )
+                                        } else {
+                                            format!(
+                                                "The window could not be hidden to the tray ({e}); the app stays open. Try again, or quit from the tray icon menu."
+                                            )
+                                        }),
+                                    );
+                                    emit_state(&app_handle);
+                                } else {
+                                // First hide this session: say
+                                // where the app went, that
+                                // auto-approve keeps running, how
+                                // to quit fully, and the cost.
+                                // Clicking the notification
+                                // restores the window (on_action
+                                // below) — a rescue path even if
+                                // the desktop never displays the
+                                // tray icon. Respects the
+                                // notifications toggle: while it
+                                // is off the once-per-session mark
+                                // stays unspent, so enabling
+                                // notifications later still teaches
+                                // on the next hide.
+                                if notifications_enabled
+                                    && !state.tray_hide_notified.swap(true, Ordering::SeqCst)
+                                {
+                                    let (title, body) = tray_hide_notice(lang);
+                                    notify(&app_handle, title, body);
+                                }
+                                }
                             }
                         }
                         _ => {}
@@ -8435,17 +8667,55 @@ pub fn run() {
             hide_account_webviews(app.handle());
 
             // Tray icon: best-effort. On Linux it may be unavailable
-            // (no StatusNotifier host) — degrade honestly, never crash.
+            // (no StatusNotifier host) — degrade honestly, never crash:
+            // close_action() then quits instead of hiding, and the
+            // settings copy says no tray is available. Left click
+            // restores the window (the keep-alive expectation);
+            // right click keeps the menu with the only full Quit.
+            // macOS keeps the platform convention (left click opens
+            // the menu; the Dock icon + Reopen restore the window).
+            // Linux tray click events are not emitted by default —
+            // the menu's Show item is the restore path there.
+            // Setting/tour/notice copy therefore names the tray
+            // menu's Show item (Windows left-click also works),
+            // never "left-click restores" unqualified.
             {
-                use tauri::tray::TrayIconBuilder;
+                use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
                 if let Some(menu) = build_tray_menu(app.handle(), initial_ui_lang) {
                     let mut tray = TrayIconBuilder::with_id("main")
                         .menu(&menu)
                         .tooltip("Muse Deck")
+                        .show_menu_on_left_click(cfg!(target_os = "macos"))
+                        .on_tray_icon_event(|tray, event| {
+                            #[cfg(not(target_os = "macos"))]
+                            {
+                                let restore = matches!(
+                                    event,
+                                    TrayIconEvent::Click {
+                                        button: MouseButton::Left,
+                                        button_state: MouseButtonState::Up,
+                                        ..
+                                    } | TrayIconEvent::DoubleClick {
+                                        button: MouseButton::Left,
+                                        ..
+                                    }
+                                );
+                                if restore {
+                                    show_main_window(tray.app_handle());
+                                }
+                            }
+                            #[cfg(target_os = "macos")]
+                            {
+                                let _ = (tray, event);
+                            }
+                        })
                         .on_menu_event(|app, event| match event.id().as_ref() {
                             "show" => show_main_window(app),
                             "toggle-vpn" => toggle_vpn(app),
                             "lock" => lock_app(app),
+                            // The only full exit while close-to-tray
+                            // is on: app.exit lands in the RunEvent
+                            // handler, which stops the tunnel.
                             "quit" => app.exit(0),
                             _ => {}
                         });
@@ -8457,6 +8727,10 @@ pub fn run() {
                     }
                 }
             }
+            // The shell may have taken its first snapshot before
+            // the tray existed; push the honest tray_available
+            // state so settings never shows a stale no-tray warning.
+            emit_state(app.handle());
             if let Err(e) = register_hotkeys(app.handle(), &initial_hotkey) {
                 set_message(app.handle(), Some(e));
             }
@@ -8588,6 +8862,13 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Muse Deck")
         .run(|app, event| {
+            // macOS: clicking the Dock icon while hidden to the
+            // menu-bar tray must restore the window, not do
+            // nothing (applicationShouldHandleReopen).
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { .. }) {
+                show_main_window(app);
+            }
             // Every graceful exit path lands here: last window
             // closed, tray Quit (app.exit), OS shutdown. Stop the
             // wireproxy sidecar explicitly instead of relying on
@@ -8740,7 +9021,12 @@ mod tests {
     fn tray_text_follows_ui_language() {
         assert_eq!(
             tray_labels("en"),
-            ["Show Muse Deck", "Toggle VPN", "Lock now", "Quit"]
+            [
+                "Show Muse Deck",
+                "Toggle VPN",
+                "Lock now",
+                "Quit fully (stop auto-approve)"
+            ]
         );
         assert_eq!(
             tray_labels("id"),
@@ -8748,7 +9034,7 @@ mod tests {
                 "Tampilkan Muse Deck",
                 "Nyalakan atau matikan VPN",
                 "Kunci sekarang",
-                "Keluar"
+                "Keluar sepenuhnya (hentikan auto-approve)"
             ]
         );
         // Unknown/absent language falls back to English, like ui_lang.
@@ -8773,6 +9059,65 @@ mod tests {
             tray_tooltip("en", false, Phase::Failed, "vpn", None),
             "Muse Deck — route blocked (fail-closed)"
         );
+    }
+
+    #[test]
+    fn close_hides_only_when_opted_in_and_tray_exists() {
+        // Opt-in + tray: the keep-alive path.
+        assert_eq!(close_action(true, true), CloseAction::HideToTray);
+        // Toggle off quits even with a tray (default behaviour).
+        assert_eq!(close_action(false, true), CloseAction::Quit);
+        // Opted in but no tray (Linux without a host): quit,
+        // never trap the user with an invisible app.
+        assert_eq!(close_action(true, false), CloseAction::Quit);
+        assert_eq!(close_action(false, false), CloseAction::Quit);
+    }
+
+    #[test]
+    fn keep_alive_poke_only_when_hidden_and_gates_can_open() {
+        // Hidden to tray / minimized, unlocked, route allowed.
+        assert!(keep_alive_poke_due(false, false, false, true));
+        assert!(keep_alive_poke_due(true, true, false, true));
+        assert!(keep_alive_poke_due(false, true, false, true));
+        // Visible window: the page interval is authoritative.
+        assert!(!keep_alive_poke_due(true, false, false, true));
+        // Locked or fail-closed blocked: a scan cannot click,
+        // so poking would only burn battery.
+        assert!(!keep_alive_poke_due(false, false, true, true));
+        assert!(!keep_alive_poke_due(false, false, false, false));
+        assert!(!keep_alive_poke_due(true, true, true, false));
+    }
+
+    #[test]
+    fn keep_alive_targets_skip_sleeping_and_opted_out() {
+        let accounts = [
+            ("awake-on", false, true),
+            ("sleeping-on", true, true),
+            ("awake-off", false, false),
+            ("sleeping-off", true, false),
+        ];
+        assert_eq!(keep_alive_targets(accounts), ["awake-on"]);
+        assert!(keep_alive_targets([] as [(&str, bool, bool); 0]).is_empty());
+    }
+
+    #[test]
+    fn tray_hide_notice_explains_keep_alive_cost_and_quit() {
+        let (title, body) = tray_hide_notice("en");
+        assert!(title.contains("still running"));
+        assert!(body.contains("Auto-approve"));
+        assert!(body.contains("Quit fully (stop auto-approve)"));
+        // macOS/Linux restore via the tray menu's Show item,
+        // not left-click: the notice must name it.
+        assert!(body.contains("Show Muse Deck"));
+        assert!(body.contains("RAM") && body.contains("battery"));
+        let (title, body) = tray_hide_notice("id");
+        assert!(title.contains("masih berjalan"));
+        assert!(body.contains("Auto-approve"));
+        assert!(body.contains("Keluar sepenuhnya"));
+        assert!(body.contains("Tampilkan Muse Deck"));
+        assert!(body.contains("RAM") && body.contains("baterai"));
+        // Unknown language falls back to English, like ui_lang.
+        assert_eq!(tray_hide_notice("fr"), tray_hide_notice("en"));
     }
 
     #[test]

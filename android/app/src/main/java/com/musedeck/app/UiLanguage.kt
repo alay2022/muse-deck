@@ -68,11 +68,11 @@ fun onboardingStage(
 }
 
 /** Jumlah langkah tour onboarding (termasuk Project, room/
- *  Supabase, dan sisa token). */
-const val TOUR_STEP_COUNT = 10
+ *  Supabase, sisa token, dan keep-alive latar). */
+const val TOUR_STEP_COUNT = 11
 
 /** Jumlah langkah tour "Yang baru". */
-const val WHATS_NEW_STEP_COUNT = 10
+const val WHATS_NEW_STEP_COUNT = 11
 
 /**
  * Elemen nyata yang ditunjuk tiap langkah tour. Pemetaan
@@ -83,7 +83,7 @@ const val WHATS_NEW_STEP_COUNT = 10
 enum class TourTarget {
     CHAT_ROUTE, CHAT_NO_VPN, ACCOUNTS_LIST, ADD_ACCOUNT,
     DECISION_CHIPS, PROJECTS, ROOM, SETTINGS, PRIVACY_VPN,
-    PRIVACY_ROUTE
+    PRIVACY_ROUTE, SETTINGS_KEEPALIVE
 }
 
 /** Target sorotan tour pertama per langkah (0-based). */
@@ -102,6 +102,9 @@ fun firstRunTourTarget(step: Int): TourTarget = when (
     7 -> TourTarget.PRIVACY_VPN
     // Panggilan suara: kartu rute di tab Privasi.
     8 -> TourTarget.PRIVACY_ROUTE
+    // Keep-alive: switch-nya sendiri di Setelan, bukan
+    // seluruh halaman Setelan.
+    9 -> TourTarget.SETTINGS_KEEPALIVE
     else -> TourTarget.SETTINGS
 }
 
@@ -124,7 +127,10 @@ fun whatsNewTourTarget(step: Int): TourTarget = when (
     7 -> TourTarget.PRIVACY_ROUTE
     // Panggilan suara: kartu rute di tab Privasi.
     8 -> TourTarget.PRIVACY_ROUTE
-    else -> TourTarget.ACCOUNTS_LIST
+    9 -> TourTarget.ACCOUNTS_LIST
+    // Keep-alive: switch-nya sendiri di Setelan, bukan
+    // seluruh halaman Setelan.
+    else -> TourTarget.SETTINGS_KEEPALIVE
 }
 
 /**

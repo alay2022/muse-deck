@@ -312,8 +312,10 @@
         </label>
         <label class="check-row" for="set-close-tray">
           <input id="set-close-tray" type="checkbox">
-          <span data-i18n="closeToTray">Close button hides to tray (instead of quitting)</span>
+          <span data-i18n="closeToTray">Keep auto-approve running in the tray when I close the window</span>
         </label>
+        <p class="note" id="close-tray-note" data-i18n="closeToTrayNote">Closing the window then hides Muse Deck to the system tray instead of quitting: your agents keep working and auto-approve keeps clicking approval cards. The cost: the app stays in RAM and uses battery/CPU while it runs. To bring the window back, choose “Show Muse Deck” from the tray icon menu (on Windows, left-clicking the icon also works; reopening the app restores it too). To quit fully, choose “Quit fully (stop auto-approve)” from that menu. On Windows, background (non-active) account pages are kept unthrottled whenever the app is running — tray or not, this toggle on or off — so that RAM/CPU cost applies to background accounts generally, not only while hidden in the tray. Locking the app or a blocked route still pauses auto-approve, tray or not.</p>
+        <p class="note note-warn hidden" id="close-tray-unavailable" data-i18n="closeToTrayUnavailable">No tray icon is available on this system, so closing the window quits Muse Deck instead — it will never hide invisibly. Auto-approve only runs while the app is open.</p>
         <h3 class="panel-subhead" data-i18n="settingsSecurity">Security</h3>
         <label class="field-label" for="set-hotkey" data-i18n="hotkeyLabel">Global hotkey: toggle VPN</label>
         <select id="set-hotkey">

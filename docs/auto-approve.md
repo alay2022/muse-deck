@@ -77,6 +77,84 @@ implementation and UI here are original.
   there. Cards only appear when auto-approve is off for that
   account, a gate is closed, or the card was not recognised.
 
+## Keep running in the tray (desktop)
+
+Auto-approve only runs while Muse Deck is alive. On desktop,
+**App, backup & lock → “Keep auto-approve running in the tray
+when I close the window”** (opt-in, off by default) makes the
+close button hide the window to the system tray instead of
+quitting: agents keep working and approval cards keep
+clicking. The cost is stated in the setting and the tour: the
+app stays resident in RAM and uses battery/CPU while it runs.
+Choose **Show Muse Deck** from the tray icon menu to bring
+the window back — on Windows left-clicking the icon also
+restores it, but on macOS left-click opens that menu and on
+Linux tray click events may not arrive at all, so the menu's
+Show item is the restore path there (reopening the app —
+single-instance — restores the window too; on macOS the Dock
+icon does as well). **Quit fully (stop auto-approve)** in the
+same menu is the only full exit while the toggle is on.
+The first hide each session shows a notification saying
+exactly that. If no tray icon is available (e.g. Linux without
+a StatusNotifier host), closing quits instead and the setting
+says so — the app never hides invisibly. Locking the app or a
+fail-closed blocked route still pauses clicks in the tray.
+
+Hidden pages are where this could silently stall: Chromium
+throttles hidden-page timers to about once a minute after five
+minutes and backgrounds occluded windows, and WebKit suspends
+hidden timers too. Two mechanisms keep the scan honest:
+Windows webviews all share anti-throttling browser args
+(`--disable-background-timer-throttling`,
+`--disable-backgrounding-occluded-windows`,
+`--disable-renderer-backgrounding`, no
+`CalculateNativeWinOcclusion`), and on every desktop OS the
+native monitor loop pokes the page scan on its own clock
+(~every 6s) while the window is hidden/minimized, unlocked,
+and the route allows traffic. The page scan keeps its hidden
+cadence (4s floor, 15s static re-check) and every gate is
+re-checked natively before a click. The Windows args are
+unconditional: they keep background (non-active) account
+pages unthrottled whenever the app is running on Windows —
+tray or not, close-to-tray toggle on or off — so their
+RAM/CPU cost applies to background accounts generally, not
+only while the window is hidden in the tray. The setting and
+tour copy say exactly that.
+
+## Keep running in background (Android)
+
+Android has its own opt-in, **Settings → “Keep running in
+background (keep-alive)”** (off by default). Turning it on
+starts a foreground service (`specialUse`, with the purpose
+declared in the manifest) and a permanent notification:
+awake accounts and their auto-approve keep running after
+you close the app or swipe it away from Recents, and a
+native watchdog pokes the page scan (~every 15s) because
+hidden-page timers can be throttled. The switch only claims
+success once the service has actually started; if Android
+refuses the foreground start, the toggle is stored off and
+the app says so. Every gate still applies in the background
+— sleeping account, per-account opt-out, and a fail-closed
+blocked route never scan or click — and the notification's
+**Stop** button is a full opt-out: it persists the toggle
+off, gates queued background clicks so nothing clicks after
+Stop, and destroys a retained background session. Reopening
+the app adopts the retained account pages with the route
+state they were running under: a healthy verified tunnel is
+kept without reconnect or reload, a blocked route stays
+blocked (timers frozen) until it reconnects. The cost is
+battery + RAM — each awake account is one live Muse page,
+so sleep accounts that do not need to run. Honest limits,
+also stated in the setting and tour: force-stop from phone
+Settings always kills it, some phones' battery savers may
+still kill it on swipe-away, without notification permission
+the permanent notification and its Stop button may be
+hidden (turn it off in Settings instead), and if Android
+kills the process under memory pressure the account pages
+end until you reopen the app — the restarted service's
+notification says so rather than claiming approvals are
+still running.
+
 ## Legacy trusted-only path
 
 A stored config with `approveAll: false` (only reachable by

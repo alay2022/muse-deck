@@ -161,8 +161,10 @@ pub struct State {
     /// Check GitHub Releases for a newer version on startup.
     #[serde(default = "default_true")]
     pub check_updates: bool,
-    /// Close button hides to tray instead of quitting (opt-in;
-    /// default off so closing the window behaves as expected).
+    /// Close button hides to tray instead of quitting, keeping
+    /// auto-approve/agents running (opt-in; default off so
+    /// closing the window behaves as expected and nobody pays
+    /// the RAM/battery cost unasked).
     #[serde(default)]
     pub close_to_tray: bool,
     /// Global hotkey that toggles the VPN: "ctrl+alt+v" |

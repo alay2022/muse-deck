@@ -396,6 +396,16 @@ class Store(context: Context) {
         set(value) { prefs.edit().putString(KEY_UI_LANGUAGE, value).commit() }
 
     /** Tour selesai atau dilewati; tidak ditampilkan paksa lagi. */
+    /**
+     * Keep-alive foreground service (akun + auto-approve tetap
+     * jalan saat aplikasi ditutup/di-swipe). Bawaan MATI: opt-in
+     * karena notifikasi permanen + biaya baterai/RAM. commit()
+     * supaya service yang di-restart sistem membaca nilai benar.
+     */
+    var keepAliveEnabled: Boolean
+        get() = prefs.getBoolean(KEY_KEEP_ALIVE, false)
+        set(value) { prefs.edit().putBoolean(KEY_KEEP_ALIVE, value).commit() }
+
     var onboardingTourDone: Boolean
         get() = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
         set(value) { prefs.edit().putBoolean(KEY_ONBOARDING_DONE, value).commit() }
@@ -882,6 +892,7 @@ class Store(context: Context) {
         private const val KEY_BLOCK_VOICE_CALL = "isolationBlockVoiceCall"
         private const val KEY_UI_LANGUAGE = "uiLanguage"
         private const val KEY_ONBOARDING_DONE = "onboardingTourDone"
+        private const val KEY_KEEP_ALIVE = "keepAliveEnabled"
         private const val KEY_UPDATE_AUTO = "updateAutoCheck"
         private const val KEY_UPDATE_NOTIFY = "updateNotifyEnabled"
         private const val KEY_UPDATE_SKIPPED = "skippedUpdateVersion"

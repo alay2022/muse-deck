@@ -581,8 +581,16 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     id: "Cek pembaruan saat aplikasi dibuka",
   },
   closeToTray: {
-    en: "Close button hides to tray (instead of quitting)",
-    id: "Tombol tutup menyembunyikan ke tray (bukan keluar)",
+    en: "Keep auto-approve running in the tray when I close the window",
+    id: "Tetap jalankan auto-approve di tray saat jendela ditutup",
+  },
+  closeToTrayNote: {
+    en: "Closing the window then hides Muse Deck to the system tray instead of quitting: your agents keep working and auto-approve keeps clicking approval cards. The cost: the app stays in RAM and uses battery/CPU while it runs. To bring the window back, choose “Show Muse Deck” from the tray icon menu (on Windows, left-clicking the icon also works; reopening the app restores it too). To quit fully, choose “Quit fully (stop auto-approve)” from that menu. On Windows, background (non-active) account pages are kept unthrottled whenever the app is running — tray or not, this toggle on or off — so that RAM/CPU cost applies to background accounts generally, not only while hidden in the tray. Locking the app or a blocked route still pauses auto-approve, tray or not.",
+    id: "Menutup jendela lalu menyembunyikan Muse Deck ke tray sistem, bukan keluar: agenmu tetap bekerja dan auto-approve tetap mengklik kartu persetujuan. Biayanya: aplikasi tetap di RAM dan memakai baterai/CPU selama berjalan. Untuk menampilkan jendela lagi, pilih “Tampilkan Muse Deck” dari menu ikon tray (di Windows, klik kiri ikonnya juga bisa; membuka lagi aplikasinya juga menampilkan kembali). Untuk keluar sepenuhnya, pilih “Keluar sepenuhnya (hentikan auto-approve)” dari menu itu. Di Windows, halaman akun latar (yang tidak aktif) dijaga tidak di-throttle selama aplikasi berjalan — di tray atau tidak, toggle ini nyala atau mati — jadi biaya RAM/CPU itu berlaku untuk akun latar secara umum, bukan hanya saat tersembunyi di tray. Mengunci aplikasi atau jalur yang terblokir tetap menjeda auto-approve, di tray atau tidak.",
+  },
+  closeToTrayUnavailable: {
+    en: "No tray icon is available on this system, so closing the window quits Muse Deck instead — it will never hide invisibly. Auto-approve only runs while the app is open.",
+    id: "Tidak ada ikon tray yang tersedia di sistem ini, jadi menutup jendela akan keluar dari Muse Deck — aplikasi tidak akan pernah bersembunyi tanpa terlihat. Auto-approve hanya berjalan selama aplikasi terbuka.",
   },
   hotkeyLabel: { en: "Global hotkey: toggle VPN", id: "Hotkey global: nyala/matikan VPN" },
   off: { en: "Off", id: "Mati" },
@@ -967,6 +975,14 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   tourApproveAllBody: {
     en: "Approval cards approve themselves: auto-approve is on by default for every account and clicks EVERY recognised card — send, post, upload, connector writes, delete, payment/checkout, and Always allow. DWYOR: detection can misread a card, every click is logged in the account sheet, and the bell only collects cards that were not recognised or are gated. Don't want it on an account? Open its sheet and press Turn off auto-approve.",
     id: "Kartu persetujuan menyetujui dirinya sendiri: auto-approve nyala secara bawaan untuk setiap akun dan mengklik SEMUA kartu yang dikenali — kirim, posting, unggah, tulisan konektor, hapus, pembayaran/checkout, dan Always allow. DWYOR: deteksi bisa salah baca kartu, setiap klik tercatat di sheet akun, dan lonceng hanya mengumpulkan kartu yang tidak dikenali atau tergerbang. Tidak mau di satu akun? Buka sheet-nya dan tekan Matikan auto-approve.",
+  },
+  tourTrayTitle: {
+    en: "Keep agents running in the tray",
+    id: "Agen tetap berjalan di tray",
+  },
+  tourTrayBody: {
+    en: "Want auto-approve to keep working after you close the window? Turn on “Keep auto-approve running in the tray when I close the window” here in App, backup & lock. Closing then hides Muse Deck to the system tray: agents keep working and approval cards keep clicking. It is off by default because it costs RAM and battery/CPU the whole time it runs. Choose “Show Muse Deck” from the tray icon menu to bring the window back (on Windows, left-clicking the icon also works; reopening the app restores it too); choose “Quit fully (stop auto-approve)” from that menu to exit for real. On Windows that RAM/CPU cost also applies to background accounts generally while the app runs, tray or not. If your system has no tray, closing quits instead — the app never hides invisibly.",
+    id: "Mau auto-approve tetap bekerja setelah jendela ditutup? Nyalakan “Tetap jalankan auto-approve di tray saat jendela ditutup” di Aplikasi, backup & kunci ini. Menutup jendela lalu menyembunyikan Muse Deck ke tray sistem: agen tetap bekerja dan kartu persetujuan tetap diklik. Bawaan-nya mati karena memakai RAM dan baterai/CPU selama berjalan. Pilih “Tampilkan Muse Deck” dari menu ikon tray untuk menampilkan jendelanya (di Windows, klik kiri ikonnya juga bisa; membuka lagi aplikasinya juga menampilkan kembali); pilih “Keluar sepenuhnya (hentikan auto-approve)” dari menu itu untuk benar-benar keluar. Di Windows biaya RAM/CPU itu juga berlaku untuk akun latar secara umum selama aplikasi berjalan, di tray atau tidak. Kalau sistemmu tidak punya tray, menutup jendela akan keluar — aplikasi tidak pernah bersembunyi tanpa terlihat.",
   },
   tourVpnTitle: { en: "One-click VPN", id: "VPN sekali klik" },
   tourVpnBody: {

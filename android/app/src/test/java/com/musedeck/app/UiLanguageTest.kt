@@ -218,10 +218,10 @@ class UiLanguageTest {
 
     @Test
     fun `tour memuat project room-supabase dan sisa token`() {
-        // 10 langkah first-run, 10 langkah yang-baru; sorotan
+        // 11 langkah first-run, 11 langkah yang-baru; sorotan
         // tiap langkah menunjuk layar yang disebut teksnya.
-        assertEquals(10, TOUR_STEP_COUNT)
-        assertEquals(10, WHATS_NEW_STEP_COUNT)
+        assertEquals(11, TOUR_STEP_COUNT)
+        assertEquals(11, WHATS_NEW_STEP_COUNT)
         assertEquals(
             listOf(
                 TourTarget.CHAT_ROUTE,
@@ -233,6 +233,8 @@ class UiLanguageTest {
                 TourTarget.ACCOUNTS_LIST,
                 TourTarget.PRIVACY_VPN,
                 TourTarget.PRIVACY_ROUTE,
+                // Keep-alive: switch-nya sendiri di Setelan.
+                TourTarget.SETTINGS_KEEPALIVE,
                 TourTarget.SETTINGS
             ),
             (0 until TOUR_STEP_COUNT).map { firstRunTourTarget(it) }
@@ -249,7 +251,9 @@ class UiLanguageTest {
                 TourTarget.ACCOUNTS_LIST,
                 TourTarget.PRIVACY_ROUTE,
                 TourTarget.PRIVACY_ROUTE,
-                TourTarget.ACCOUNTS_LIST
+                TourTarget.ACCOUNTS_LIST,
+                // Keep-alive: switch-nya sendiri di Setelan.
+                TourTarget.SETTINGS_KEEPALIVE
             ),
             (0 until WHATS_NEW_STEP_COUNT).map {
                 whatsNewTourTarget(it)
@@ -260,7 +264,7 @@ class UiLanguageTest {
         assertEquals(TourTarget.SETTINGS, firstRunTourTarget(99))
         assertEquals(TourTarget.CHAT_ROUTE, whatsNewTourTarget(-1))
         assertEquals(
-            TourTarget.ACCOUNTS_LIST, whatsNewTourTarget(99)
+            TourTarget.SETTINGS_KEEPALIVE, whatsNewTourTarget(99)
         )
         // Pengguna yang sudah melihat tour 0.4.0/0.4.1
         // melihat langkah baru (mode tanpa VPN/proxy)

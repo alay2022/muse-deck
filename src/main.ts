@@ -185,6 +185,9 @@ interface Snapshot {
   zoom: number;
   checkUpdates: boolean;
   closeToTray: boolean;
+  /** A tray icon actually exists; absent on old backends. When
+   *  false, closing quits instead of hiding (never invisible). */
+  trayAvailable?: boolean;
   hotkey: string;
   lockEnabled: boolean;
   autoLockMinutes: number;
@@ -1747,6 +1750,13 @@ function render(snap: Snapshot, force = false) {
   };
   setChecked("set-check-updates", snap.checkUpdates);
   setChecked("set-close-tray", snap.closeToTray);
+  // Honest tray state: with no tray icon the toggle cannot
+  // hide the window (closing quits), so say that instead of
+  // promising keep-alive. Unknown (old backend) shows the
+  // normal keep-alive note.
+  const trayUnavailable = snap.trayAvailable === false;
+  $("close-tray-note").classList.toggle("hidden", trayUnavailable);
+  $("close-tray-unavailable").classList.toggle("hidden", !trayUnavailable);
   setSelect("set-hotkey", snap.hotkey);
   setSelect("set-auto-lock", String(snap.autoLockMinutes));
   document
@@ -5984,6 +5994,16 @@ const TOUR_STEPS: TourStep[] = [
     openDetails: "app-box",
     panel: "settings",
   },
+  {
+    // Keep-alive: point at the real toggle so the opt-in (and
+    // its RAM/battery cost + tray Quit) is findable, not buried.
+    target: "#set-close-tray",
+    fallbackTarget: "#app-box",
+    titleKey: "tourTrayTitle",
+    bodyKey: "tourTrayBody",
+    openDetails: "app-box",
+    panel: "settings",
+  },
   { target: null, titleKey: "tourFinishTitle", bodyKey: "tourFinishBody" },
 ];
 
@@ -6044,6 +6064,14 @@ const WHATS_NEW_STEPS: TourStep[] = [
   },
   { target: "#rail-room", titleKey: "whatsNewRoomTitle", bodyKey: "whatsNewRoomBody", panel: "accounts" },
   { target: "#rail-room", titleKey: "whatsNewNotifyTitle", bodyKey: "whatsNewNotifyBody", panel: "accounts" },
+  {
+    target: "#set-close-tray",
+    fallbackTarget: "#app-box",
+    titleKey: "tourTrayTitle",
+    bodyKey: "tourTrayBody",
+    openDetails: "app-box",
+    panel: "settings",
+  },
   { target: null, titleKey: "whatsNewFinishTitle", bodyKey: "whatsNewFinishBody" },
 ];
 

@@ -1787,6 +1787,14 @@ pub fn init_script(enabled_seed: bool, allow_loopback: bool) -> String {
   }}
 
   window.__museDeckAutoApproveScan = function () {{ scheduleScan(true); }};
+  // Native keep-alive poke (desktop monitor loop, window hidden
+  // to tray / minimized): page timers and requestIdleCallback
+  // are throttled in hidden pages, so Rust evals this on its
+  // own clock. It runs the scan synchronously — no timer or
+  // idle callback to throttle — but non-forced, so the hidden
+  // cadence above (4s floor, 15s static re-check) still bounds
+  // the cost. Desktop-only; Android keeps its own lifecycle.
+  window.__museDeckAutoApprovePoke = function () {{ scan(false); }};
   try {{
     document.addEventListener('visibilitychange', function () {{
       if (!document.hidden) {{ domDirty = true; scheduleScan(true); }}
@@ -1797,6 +1805,15 @@ pub fn init_script(enabled_seed: bool, allow_loopback: bool) -> String {
 }})();
 "#
     )
+}
+
+/// Native keep-alive poke eval'd by the desktop monitor loop
+/// while the main window is hidden to tray / minimized. The
+/// page-side scan still checks the enabled flag and its hidden
+/// cadence; Rust re-checks every gate before any click, so a
+/// poke can never approve anything by itself.
+pub fn poke_script() -> &'static str {
+    "if (window.__museDeckAutoApprovePoke) window.__museDeckAutoApprovePoke();"
 }
 
 /// Push a toggle/trust change into a loaded page without
@@ -2668,9 +2685,15 @@ mod tests {
         assert!(init.contains("/__muse-deck-approve/"));
         assert!(init.contains("role=\"log\""), "transcript exclusion");
         assert!(init.contains("var seed = false"));
-        assert!(!init.contains("127.0.0.1"), "no loopback in production");
+        // No loopback *allowance* in production: the protocol
+        // guard always names 127.0.0.1, but only the smoke
+        // build may accept it as an account-page host.
+        assert!(
+            !init.contains("host === '127.0.0.1'"),
+            "no loopback host allowance in production"
+        );
         let smoke = init_script(true, true);
-        assert!(smoke.contains("127.0.0.1"));
+        assert!(smoke.contains("host === '127.0.0.1'"));
         assert!(smoke.contains("var seed = true"));
         let update = update_script(true, false);
         assert!(update.contains("__museDeckAutoApprove', '1'"));
@@ -2685,6 +2708,11 @@ mod tests {
         assert!(update_off.contains("__museDeckAutoApproveClicked = {}"));
         assert!(init.contains("window.__museDeckAutoApproveClicked = {};"));
         assert!(init.contains("delete window.__museDeckAutoApproveClicked[fp]"));
+        // Keep-alive: the native poke must exist, run the scan
+        // synchronously (no throttled timer/idle callback), and
+        // stay non-forced so the hidden cadence bounds its cost.
+        assert!(init.contains("window.__museDeckAutoApprovePoke = function () { scan(false); };"));
+        assert!(poke_script().contains("__museDeckAutoApprovePoke"));
         // Always-allow synonyms are standing grants, and long
         // numbers are fingerprint meaning (never masked).
         for synonym in [

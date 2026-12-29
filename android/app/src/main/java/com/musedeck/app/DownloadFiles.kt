@@ -56,7 +56,9 @@ fun sniffDownload(head: ByteArray): SniffedKind? {
         ascii(0, "OggS") -> SniffedKind("ogg", "audio/ogg", "audio")
         ascii(0, "fLaC") -> SniffedKind("flac", "audio/flac", "audio")
         ascii(0, "%PDF-") -> SniffedKind("pdf", "application/pdf", "document")
-        starts(0x50, 0x4B, 0x03, 0x04) ->
+        starts(0x50, 0x4B, 0x03, 0x04) ||
+            starts(0x50, 0x4B, 0x05, 0x06) ||
+            starts(0x50, 0x4B, 0x07, 0x08) ->
             SniffedKind("zip", "application/zip", "archive")
         starts(0x1F, 0x8B) -> SniffedKind("gz", "application/gzip", "archive")
         ascii(0, "Rar!") -> SniffedKind("rar", "application/vnd.rar", "archive")
@@ -213,8 +215,17 @@ fun finalDownloadName(
     head: ByteArray,
     timestamp: String
 ): String {
-    val kind = sniffDownload(head)
-    val meaningful = meaningfulDownloadName(suggested)
+    val sniffed = sniffDownload(head)
+    // Text sniffing is a guess: notes.txt starting "[TODO]" is
+    // not JSON, HTML in .txt must not become scriptable .html.
+    val meaningful0 = meaningfulDownloadName(suggested)
+    val kind = if (sniffed != null &&
+        sniffed.ext in setOf("json", "html", "svg") &&
+        meaningful0 != null &&
+        splitDownloadName(meaningful0).second
+            ?.let { it != "bin" } == true
+    ) null else sniffed
+    val meaningful = meaningful0
     val extFromMime = mimeToExt(mime)
     if (kind == null && meaningful != null) {
         val (stem, ext) = splitDownloadName(meaningful)

@@ -1612,15 +1612,30 @@ fn handle_download_event(
 ) -> bool {
     match event {
         DownloadEvent::Requested { url, destination } => {
+            // Linux registers this handler on the shared WebContext:
+            // one download can fire Requested once per webview ever
+            // created on that context. A repeat for the same URL a
+            // moment later is that duplicate, not a second file.
+            if let Some(existing) = download::recent_destination(url.as_str()) {
+                *destination = existing;
+                return true;
+            }
             let custom = {
                 let state = app.state::<AppState>();
                 let store = state.store.lock().unwrap();
                 store.state.download_dir.clone()
             };
             let custom_dir = custom.map(std::path::PathBuf::from);
+            // Usable means writable, not just existing: a read-only
+            // custom folder accepted in Settings used to fail every
+            // download with no fallback.
             let custom_usable = custom_dir
                 .as_ref()
-                .map(|dir| std::fs::create_dir_all(dir).is_ok() && dir.is_dir())
+                .map(|dir| {
+                    std::fs::create_dir_all(dir).is_ok()
+                        && dir.is_dir()
+                        && download::dir_writable(dir)
+                })
                 .unwrap_or(false);
             if custom_dir.is_some() && !custom_usable {
                 // Never silently download somewhere else than the
@@ -1634,20 +1649,37 @@ fn handle_download_event(
                 .filter(|_| custom_usable)
                 .or_else(|| app.path().download_dir().ok())
                 .unwrap_or_else(std::env::temp_dir);
+            // The default Downloads folder may have been deleted;
+            // the engine will not recreate it for us.
+            let _ = std::fs::create_dir_all(&dir);
             let suggested = destination
                 .file_name()
                 .and_then(|name| name.to_str())
                 .map(str::to_string);
             *destination = download::destination(&dir, &url, suggested.as_deref());
+            download::note_requested(url.as_str(), destination);
             true
         }
-        DownloadEvent::Finished { path, success, .. } => {
+        DownloadEvent::Finished { url, path, success, .. } => {
+            // Finished.path is None on macOS always and on failure
+            // everywhere (wry backends), so the destination we
+            // recorded at Requested is the source of truth. No
+            // record = duplicate Finished (Linux shared context)
+            // or a download we never placed: stay silent instead
+            // of a false "Download failed." over a success.
+            let recorded = download::take_finished(url.as_str(), path.as_deref());
+            let Some(dest) = recorded.or_else(|| {
+                path.clone().filter(|p| success && p.is_file())
+            }) else {
+                return true;
+            };
+            download::release_destination(&dest);
             if let Some(path) = &path {
                 download::release_destination(path);
             }
-            match (success, path) {
-                (true, Some(path)) if path.is_file() => {
-                    let final_path = download::finalize(&path);
+            match success {
+                true if dest.is_file() => {
+                    let final_path = download::finalize(&dest);
                     // Activity detail is the extension only: file
                     // names can carry chat titles and stay out.
                     let extension = final_path
@@ -1671,10 +1703,14 @@ fn handle_download_event(
                             .unwrap_or_else(|| "File".to_string()),
                     );
                 }
-                (false, Some(path)) if download::discard_partial(&path) => {
-                    toast(app, "Download failed — partial file removed.");
+                true => toast(app, "Download failed."),
+                false => {
+                    if download::discard_partial(&dest) {
+                        toast(app, "Download failed — partial file removed.");
+                    } else {
+                        toast(app, "Download failed.");
+                    }
                 }
-                _ => toast(app, "Download failed."),
             }
             true
         }
@@ -8228,6 +8264,17 @@ pub fn run() {
             // leave the shell viewport smaller than the window (modal
             // backdrop ending mid-window). fit_shell owns the size.
             let mut shell = WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()));
+            // Shell downloads (room invite/export text files) get
+            // the same policy as account pages: chosen folder,
+            // real name+extension, finish toast. Without a handler
+            // each engine defaults differently (WebKitGTK may drop
+            // the download silently).
+            {
+                let app_download = app.handle().clone();
+                shell = shell.on_download(move |_webview, event| {
+                    handle_download_event(&app_download, event, None)
+                });
+            }
             #[cfg(target_os = "windows")]
             {
                 // Fail closed like every other webview: a shell

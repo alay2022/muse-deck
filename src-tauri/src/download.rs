@@ -53,8 +53,86 @@ fn reserve_destination(dir: &Path, name: &str) -> PathBuf {
     path
 }
 
+/// Can we actually write into this folder? Existence is not
+/// enough: a read-only custom folder must fall back loudly at
+/// download time, not fail every file silently.
+pub fn dir_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".muse-deck-probe-{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => true,
+        Err(_) => false,
+    }
+}
+
 pub fn release_destination(path: &Path) {
     reserved().lock().unwrap().remove(path);
+}
+
+/// Downloads the engine asked us to place, in request order.
+/// `Finished` cannot be trusted to carry the path: wry's WKWebView
+/// backend always reports `None` (macOS), and every backend
+/// reports `None` on failure — so finalize, partial cleanup and
+/// reservation release all key off this record instead. Linux
+/// registers the download handler on the shared WebContext, so
+/// one download can also fire `Requested`/`Finished` once per
+/// webview ever created on that context; duplicates are folded
+/// here (same URL re-requested within a blink reuses the first
+/// destination, extra `Finished` events find no record).
+struct RequestedDownload {
+    url: String,
+    destination: PathBuf,
+    at: std::time::Instant,
+}
+
+fn requested() -> &'static std::sync::Mutex<Vec<RequestedDownload>> {
+    static REQUESTED: std::sync::OnceLock<
+        std::sync::Mutex<Vec<RequestedDownload>>,
+    > = std::sync::OnceLock::new();
+    REQUESTED.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// Destination already chosen for this URL a moment ago (duplicate
+/// handler invocation), if any.
+pub fn recent_destination(url: &str) -> Option<PathBuf> {
+    let guard = requested().lock().unwrap();
+    guard
+        .iter()
+        .rev()
+        .find(|r| {
+            r.url == url
+                && r.at.elapsed() < std::time::Duration::from_millis(750)
+        })
+        .map(|r| r.destination.clone())
+}
+
+pub fn note_requested(url: &str, destination: &Path) {
+    let mut guard = requested().lock().unwrap();
+    // Prune records whose Finished never arrived (webview closed
+    // mid-download) so names are not burned for the process life.
+    guard.retain(|r| r.at.elapsed() < std::time::Duration::from_secs(3600));
+    guard.push(RequestedDownload {
+        url: url.to_string(),
+        destination: destination.to_path_buf(),
+        at: std::time::Instant::now(),
+    });
+}
+
+/// Consume the oldest outstanding record for this URL (or the one
+/// matching `path` when the engine reports it).
+pub fn take_finished(url: &str, path: Option<&Path>) -> Option<PathBuf> {
+    let mut guard = requested().lock().unwrap();
+    let index = path
+        .and_then(|p| guard.iter().position(|r| r.destination == p))
+        .or_else(|| guard.iter().position(|r| r.url == url))?;
+    Some(guard.remove(index).destination)
 }
 
 /// Rename a finished download so its name matches its contents.
@@ -105,6 +183,16 @@ fn final_name(current: &str, kind: Option<Kind>, timestamp: &str) -> Option<Stri
     let stem_meaningful = meaningful(current).is_some();
     match kind {
         Some(kind) => {
+            // Text sniffing is a guess: notes.txt starting with
+            // "[TODO]" is not JSON, and a .txt holding HTML/SVG
+            // must not become scriptable .html/.svg. Only fill in
+            // a missing/generic extension for text kinds.
+            if matches!(kind.ext, "json" | "html" | "svg")
+                && stem_meaningful
+                && ext.as_deref().is_some_and(|e| e != "bin")
+            {
+                return None;
+            }
             let ext_ok = ext
                 .as_deref()
                 .is_some_and(|e| e == kind.ext || kind.aliases.contains(&e));
@@ -157,9 +245,19 @@ fn meaningful(raw: &str) -> Option<String> {
 
 fn is_generic_stem(stem: &str) -> bool {
     let lower = stem.to_ascii_lowercase();
-    // `download`, `download__1`, `download (2)`, `file-3`, …
-    let trimmed = lower
+    // `download`, `download__1`, `download (2)`, `file-3`, … but
+    // not `file2026`/`image1`: digits glued to the word are part
+    // of a real name; only separator-led counters are dedupe junk.
+    let base = lower
         .trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '_' | '-' | ' ' | '(' | ')'));
+    let suffix = &lower[base.len()..];
+    let trimmed = if suffix.is_empty()
+        || suffix.starts_with(['_', '-', ' ', '('])
+    {
+        base
+    } else {
+        lower.as_str()
+    };
     matches!(
         trimmed,
         "download"
@@ -735,9 +833,31 @@ mod tests {
         ] {
             assert!(meaningful(name).is_none(), "{name} should be rejected");
         }
-        for name in ["IMG_20261218_074752.jpg", "my-report.pdf", "cat.png"] {
+        for name in [
+            "IMG_20261218_074752.jpg",
+            "my-report.pdf",
+            "cat.png",
+            "file2026.pdf",
+            "image1.png",
+            "Card final Kaggle",
+        ] {
             assert!(meaningful(name).is_some(), "{name} should be kept");
         }
+    }
+
+    #[test]
+    fn requested_tracking_survives_missing_finished_path() {
+        // macOS Finished always carries path=None and Linux can
+        // fire Requested/Finished repeatedly for one download:
+        // the record is the source of truth, consumed once.
+        let url = "https://muse.ai/blob-tracking-test";
+        let dest = PathBuf::from("/tmp/muse-deck-tracking/Card final Kaggle");
+        note_requested(url, &dest);
+        assert_eq!(recent_destination(url), Some(dest.clone()));
+        assert_eq!(take_finished(url, None), Some(dest));
+        // Duplicate Finished finds nothing and stays silent.
+        assert_eq!(take_finished(url, None), None);
+        assert_eq!(recent_destination(url), None);
     }
 
     #[test]
@@ -785,12 +905,28 @@ mod tests {
             final_name("holiday.jpg", png, "20261218-074752").unwrap(),
             "holiday.png"
         );
+        // Meaningful stem, no extension (field report "Card final
+        // Kaggle"): extension comes from the contents.
+        assert_eq!(
+            final_name("Card final Kaggle", png, "20261229-121437").unwrap(),
+            "Card final Kaggle.png"
+        );
         // Already right (including alias): keep.
         assert_eq!(final_name("holiday.png", png, "20261218-074752"), None);
         let jpg = sniff(&[0xFF, 0xD8, 0xFF]);
         assert_eq!(final_name("holiday.jpeg", jpg, "20261218-074752"), None);
         // Unknown contents: meaningful names stay, generic ones get dated.
         assert_eq!(final_name("notes.bin", None, "20261218-074752"), None);
+        // Text sniffing never renames a meaningful text file:
+        // "[TODO] beli ]" is not JSON, HTML in .txt stays .txt.
+        let json = sniff(b"[TODO] beli ]");
+        assert_eq!(final_name("notes.txt", json, "20261229-121437"), None);
+        let html = sniff(b"<!doctype html><html></html>");
+        assert_eq!(final_name("page.txt", html, "20261229-121437"), None);
+        assert_eq!(
+            final_name("download.bin", html, "20261229-121437").unwrap(),
+            "muse-document-20261229-121437.html"
+        );
         assert_eq!(
             final_name("download.bin", None, "20261218-074752").unwrap(),
             "muse-download-20261218-074752.bin"

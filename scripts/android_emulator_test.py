@@ -1497,6 +1497,7 @@ def main():
         "muse-test-data.json": b'{"muse"',
         "muse-test-table.csv": b"nama,nilai",
         "muse-test-artifact.html": b"<!doctype html>",
+        "Card final Kaggle.png": b"\x89PNG",
     }
     # Foto -> Pictures/Muse Deck, video -> Movies/Muse Deck
     # (Galeri), file lain -> Downloads.

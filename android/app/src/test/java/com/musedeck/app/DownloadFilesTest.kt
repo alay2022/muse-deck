@@ -120,9 +120,11 @@ class DownloadFilesTest {
                 ".wordprocessingml.document",
             extToMime("docx")
         )
-        val long = "a".repeat(140) + ".png"
+        // Cap is 200 UTF-8 bytes (desktop parity), extension
+        // kept: a name over the cap is cut to exactly 200.
+        val long = "a".repeat(240) + ".png"
         val safe = safeDownloadFileName(long)
-        assertEquals(120, safe.length)
+        assertEquals(200, safe.length)
         assertTrue(safe.endsWith(".png"))
         assertEquals(
             "foto é.png",

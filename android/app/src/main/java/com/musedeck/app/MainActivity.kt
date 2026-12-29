@@ -20685,6 +20685,11 @@ class MainActivity : AppCompatActivity() {
         private val isPopup: Boolean = false
     ) : WebViewClient() {
         private var popupNavigated = false
+        // Popup yang dimulai sebagai OAuth authorize penyedia
+        // connector/MCP: seluruh alurnya (termasuk lompatan ke
+        // IdP/SSO penyedia) tetap di popup sampai callback
+        // muse.ai, tidak dilempar ke browser sistem (issue #5).
+        private var popupOAuthFlow = false
         override fun shouldOverrideUrlLoading(
             view: WebView?,
             request: WebResourceRequest?
@@ -20715,10 +20720,20 @@ class MainActivity : AppCompatActivity() {
             }
             // Popup yang navigasi pertamanya ke host luar adalah
             // tautan target=_blank, bukan popup login: lempar ke
-            // browser sistem dan tutup popup-nya.
+            // browser sistem dan tutup popup-nya. Pengecualian:
+            // OAuth authorize penyedia connector/MCP (redirect_uri
+            // kembali ke muse.ai) adalah popup login — tetap di
+            // aplikasi supaya callback mendarat di sesi akun +
+            // rute VPN yang sama (issue #5).
+            if (isPopup && !isInAppHost(url.host) &&
+                ExternalLinks.isOAuthAuthorizeUrl(url.toString())
+            ) {
+                popupOAuthFlow = true
+            }
             if (isPopup && !popupNavigated &&
                 (url.scheme == "http" || url.scheme == "https") &&
-                !isInAppHost(url.host)
+                !isInAppHost(url.host) &&
+                !ExternalLinks.isOAuthAuthorizeUrl(url.toString())
             ) {
                 popupNavigated = true
                 if (!maybeDownloadInApp(accountId, url.toString())) {
@@ -20758,6 +20773,16 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
             if (isInAppHost(url.host)) return false
+            // OAuth authorize connector/MCP tetap di aplikasi —
+            // di popup maupun frame utama, dengan atau tanpa
+            // ketukan: melemparnya ke browser sistem memutus
+            // callback dari sesi akun + rute VPN (issue #5).
+            // Popup yang sudah dalam alur OAuth juga tetap di
+            // dalam untuk lompatan penyedia/IdP berikutnya.
+            if (ExternalLinks.isOAuthAuthorizeUrl(url.toString())) {
+                return false
+            }
+            if (isPopup && popupOAuthFlow) return false
             // Redirect otomatis (tanpa sentuhan pengguna) ke host luar
             // jangan melempar ke browser sistem: halaman pendaratan
             // muse.ai bisa redirect sendiri dan sesi akun hilang dari

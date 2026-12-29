@@ -2223,6 +2223,16 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 open_external_system(&app_popup, &url);
                 return NewWindowResponse::Deny;
             }
+            // Connector/MCP OAuth popup (issue #5): an authorize
+            // URL on a provider host reached here because
+            // navigation_allowed keeps it in-app. Its muse.ai
+            // callback must actually load in the popup (below) —
+            // the sign-in close-and-reload interception would
+            // deny the callback and the connector never connects.
+            // Sign-in providers are in-app hosts, so they keep
+            // the close-and-reload behaviour.
+            let oauth_popup = extlink::is_oauth_authorize_url(&url)
+                && !url.host_str().is_some_and(extlink::is_in_app_host);
             // Auth popup: same isolated profile and same proxy as the account.
             let auth_label = format!("auth-{}", uuid::Uuid::new_v4());
             let app_close = app_popup.clone();
@@ -2301,6 +2311,13 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                     .map(|h| h == "muse.ai" || h.ends_with(".muse.ai"))
                     .unwrap_or(false)
                 {
+                    if oauth_popup {
+                        // Connector/MCP callback: let it load in
+                        // the popup session; the page closes
+                        // itself / notifies the opener, or the
+                        // user closes the popup.
+                        return true;
+                    }
                     if let Some(win) = app_close.get_webview_window(&auth_label_for_close) {
                         let _ = win.close();
                     }
@@ -2317,6 +2334,15 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 // blob:/about:blank subframes stay allowed.
                 if url.scheme() == "data" {
                     return false;
+                }
+                // Inside a connector/MCP OAuth popup the provider
+                // flow may hop to its IdP/SSO hosts (and captcha
+                // frames) that are neither in-app nor authorize
+                // URLs; denying them silently stalls the login.
+                // Everything stays in the popup on the account
+                // route — nothing leaves to the system browser.
+                if oauth_popup && url.scheme() == "https" {
+                    return true;
                 }
                 navigation_allowed(url)
             });

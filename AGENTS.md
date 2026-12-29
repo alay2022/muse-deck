@@ -76,6 +76,14 @@ updating must never be forced through onboarding.
   Stripe.js tabs leaking the real IP). Real external clicks open
   only via the extlink init-script signal or the user-gesture
   new-window handler; Android stays gesture-gated the same way.
+  Exception (issue #5): connector/MCP OAuth authorize URLs
+  (provider https, `redirect_uri` back to muse.ai — see
+  `is_oauth_authorize_url` / `ExternalLinks.isOAuthAuthorizeUrl`,
+  JS twin in both init scripts, keep all three in sync) stay
+  in-app in the popup/main frame on both platforms so the
+  callback completes in the account session on the VPN route;
+  the init script never signals them and never intercepts clicks
+  on the provider page itself.
 - Privacy isolation (`src-tauri/src/isolation.rs`): account pages
   present the effective timezone/language/geolocation/WebRTC values
   via initialization script. Never recreate webviews to apply

@@ -70,7 +70,8 @@ pub struct Account {
     pub pinned: bool,
     /// Auto-approve for muse.ai approval cards. On by default
     /// in approve-ALL mode (DWYOR); absent in older state files
-    /// = the ALL default, a stored enabled=false stays off
+    /// = the ALL default, and a stored enabled=false from
+    /// before the migration marker migrates ON once on load
     /// (see `autoapprove.rs`).
     #[serde(default)]
     pub auto_approve: AutoApproveConfig,

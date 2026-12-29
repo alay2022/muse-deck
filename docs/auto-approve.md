@@ -6,7 +6,7 @@ and approves ALL recognised cards** — no trust list, no smart
 tier, no cards left waiting. DWYOR: do your own research, the
 risk is yours. If you do not want that on an account, turn it
 off in that account's sheet; the opt-out is one prominent button
-and a stored off stays off across restarts.
+and stays off across restarts.
 
 Concept inspired by homieyangg/muse-auto-approve (MIT); the
 implementation and UI here are original.
@@ -15,8 +15,11 @@ implementation and UI here are original.
 
 - **On by default, approve ALL.** A fresh account, an account
   created before this feature, and an account whose stored
-  setting predates approve-ALL all auto-approve. An account you
-  explicitly turned off stays off. Turning it on manually (after
+  setting predates approve-ALL all auto-approve — including
+  accounts a pre-ALL build stored as off (that era's default,
+  never an opt-out): they migrate ON once, marked so it never
+  repeats. An account you turn off after that migration stays
+  off. Turning it on manually (after
   an opt-out or a backup import) requires accepting the DWYOR
   warning the first time; the backend refuses the first manual
   enable without that acknowledgement, and turning on always
@@ -37,17 +40,21 @@ implementation and UI here are original.
   card Muse marked, each with its own Allow/Deny, up to 32
   buttons) approve one item at a time, lowest rank first; when
   approving an item changes the card text or button count, the
-  next item is reported and approved in turn. Short numbers in
-  the text (item counts, order numbers) are part of the card
-  fingerprint — only clock times and long ids are masked — so
+  next item is reported and approved in turn. Every number in
+  the text (item counts, order numbers short or long) is part
+  of the card fingerprint — only clock times are masked — so
   a repeat card with a new number is not stalled by the last
-  click, and an identical card that disappears and returns is
-  reported again.
+  click, and an identical card that disappears and returns
+  (or returns after sleep / an off-on toggle) is reported
+  again. "Allow always", "Approve always", "Izinkan selalu",
+  and "Allow for all chats" count as Always allow, never as
+  the narrower plain Allow.
 - **Opt-out.** Account sheet → **Turn off auto-approve**. That
   stops scanning and clicking for that account immediately and
   persists. Turning it back on is approve ALL again.
 - **Backup import forces off.** A backup never arrives switched
-  on, whatever it claims — auto-approve is per-machine consent.
+  on, whatever it claims — auto-approve is per-machine consent,
+  and the one-time migration never switches an import on.
   After import, each account stays off until you turn it on and
   accept the warning. The click log imports sanitized.
 - **Gates still apply.** No click while the account is sleeping,

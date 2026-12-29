@@ -12,8 +12,10 @@ package com.musedeck.app
  * Always allow (rank 3). Tidak ada gerbang checkout,
  * destruktif, kategori, atau daftar percaya di mode ALL.
  * Pengguna bisa mematikannya kapan saja di dialog
- * auto-approve akun; akun yang sudah dimatikan tetap mati,
- * dan impor backup tetap memaksanya mati (forceOff).
+ * auto-approve akun; opt-out sesudah migrasi sekali
+ * ALL-default tetap mati, akun lama tersimpan mati dari era
+ * sebelum ALL-default dimigrasi nyala sekali, dan impor
+ * backup tetap memaksanya mati (forceOff).
  *
  * Mode lama (approveAll = false, hanya dari data tersimpan
  * lama) tetap utuh: hanya situs/kategori/chat dipercaya atau
@@ -47,6 +49,16 @@ const val AUTO_APPROVE_LOG_CAP = 200
 const val AUTO_APPROVE_PENDING_CAP = 20
 const val AUTO_APPROVE_SUMMARY_CAP = 4000
 const val AUTO_APPROVE_LOG_SUMMARY_CAP = 600
+
+/**
+ * JSON laporan bridge terbesar yang diterima, dicek sebelum
+ * parse. Ringkasan utuh 4000 karakter yang di-escape JSON
+ * (paling buruk \uXXXX per karakter) jauh melewati cap lama
+ * 4096 — kartu panjang justru yang diam-diam dibuang. 64 KiB
+ * pasti muat semua laporan script halaman dan tetap membatasi
+ * laporan palsu. Cap query signal desktop angka yang sama.
+ */
+const val AUTO_APPROVE_REPORT_JSON_CAP = 65536
 
 /** Kategori aksi tetap; urutan aturan = prioritas. */
 val AUTO_APPROVE_CATEGORIES = listOf(
@@ -113,6 +125,15 @@ data class AutoApproveConfig(
     /** Mode lama: smart risiko-rendah, destruktif/uang menunggu. */
     val smart: Boolean = false,
     val warned: Boolean = false,
+    /**
+     * Penanda migrasi sekali ALL-default. Akun baru lahir
+     * dengan penanda ini; data lama tanpa field ini dibaca
+     * false dan migrasi di [sanitized] menyalakan enabled=false
+     * lama sekali. Opt-out sesudah migrasi tersimpan bersama
+     * penanda dan tetap mati; impor backup juga berpenanda
+     * supaya tidak pernah ikut termigrasi nyala.
+     */
+    val allDefaultMigrated: Boolean = true,
     val trustedSites: List<String> = emptyList(),
     val trustedCategories: List<String> = emptyList(),
     val trustedChats: List<String> = emptyList()
@@ -120,13 +141,38 @@ data class AutoApproveConfig(
     /**
      * Perbaiki config termuat: entri valid saja, dedupe, cap.
      * forceOff (impor backup) mematikan enabled/smart/warned;
-     * approveAll tidak disentuh (tetap true secara bawaan),
-     * jadi menyalakan lagi sesudah impor = approve ALL.
+     * approveAll kembali ke bawaan mode (true, inert saat
+     * mati), jadi menyalakan lagi sesudah impor = approve ALL.
+     *
+     * Muat biasa juga menjalankan migrasi sekali ALL-default:
+     * config tersimpan sebelum penanda ada dengan enabled=false
+     * ditulis build yang bawaannya mati — bukan opt-out —
+     * jadi dinyalakan ALL sekali. Akun yang sudah nyala
+     * mempertahankan mode tersimpannya (approveAll=false lama
+     * tidak diperluas). Penanda selalu dipasang sesudahnya,
+     * jadi opt-out mulai sekarang tersimpan bersama penanda
+     * dan tidak pernah termigrasi nyala lagi. Impor backup
+     * juga berpenanda: mati hasil impor adalah keputusan
+     * mesin ini, bukan bawaan pra-migrasi.
      */
     fun sanitized(forceOff: Boolean = false): AutoApproveConfig = copy(
-        enabled = if (forceOff) false else enabled,
-        smart = if (forceOff) false else smart,
+        enabled = when {
+            forceOff -> false
+            !allDefaultMigrated && !enabled -> true
+            else -> enabled
+        },
+        approveAll = when {
+            forceOff -> true
+            !allDefaultMigrated && !enabled -> true
+            else -> approveAll
+        },
+        smart = if (forceOff || (!allDefaultMigrated && !enabled)) {
+            false
+        } else {
+            smart
+        },
         warned = if (forceOff) false else warned,
+        allDefaultMigrated = true,
         trustedSites = sanitizeTrustList(trustedSites) {
             sanitizeTrustSite(it)
         },
@@ -157,9 +203,11 @@ data class AutoApproveConfig(
 /**
  * Config dari data tersimpan: field yang hilang (data lama)
  * memakai bawaan baru — enabled/approveAll nyala, smart/
- * warned mati. Nilai eksplisit selalu menang: enabled=false
- * tersimpan tetap mati, enabled=true lama meluas ke ALL
- * karena approveAll yang hilang = true.
+ * warned mati. enabled=true lama meluas ke ALL karena
+ * approveAll yang hilang = true. enabled=false lama tanpa
+ * penanda migrasi adalah bawaan era pra-ALL dan dimigrasi
+ * nyala sekali oleh [AutoApproveConfig.sanitized];
+ * enabled=false berpenanda adalah opt-out dan tetap mati.
  */
 fun autoApproveConfigFromStored(
     enabled: Boolean?,
@@ -168,12 +216,14 @@ fun autoApproveConfigFromStored(
     warned: Boolean?,
     trustedSites: List<String>,
     trustedCategories: List<String>,
-    trustedChats: List<String>
+    trustedChats: List<String>,
+    allDefaultMigrated: Boolean? = null
 ): AutoApproveConfig = AutoApproveConfig(
     enabled = enabled ?: true,
     approveAll = approveAll ?: true,
     smart = smart ?: false,
     warned = warned ?: false,
+    allDefaultMigrated = allDefaultMigrated ?: false,
     trustedSites = trustedSites,
     trustedCategories = trustedCategories,
     trustedChats = trustedChats
@@ -584,7 +634,7 @@ fun sanitizeAutoApproveLog(
 private val PAGE_CORE = """
   var ALLOW_ONCE = /^(allow once|approve once|izinkan sekali|setujui sekali)\b/;
   var ALLOW = /^(allow|approve|accept|izinkan|setujui|terima)\b/;
-  var ALLOW_ALWAYS = /^(always allow|always approve|selalu izinkan|selalu setujui)\b/;
+  var ALLOW_ALWAYS = /^(always allow|always approve|allow always|approve always|allow for all chats|selalu izinkan|selalu setujui|izinkan selalu)\b/;
   var ACTION_ALLOW = /^(send|post|publish|share|reply|comment|create|update|edit|add|invite|join|follow|connect|grant|authorize|read|search|check|view|list|fetch|find|open|download|delete|remove|pay|buy|checkout|confirm|proceed|yes|run|execute|upload|transfer|subscribe|order|book|schedule|kirim|posting|publikasikan|bagikan|balas|komentar|buat|ubah|tambah|undang|gabung|ikuti|hubungkan|baca|cari|cek|lihat|tampilkan|buka|unduh|periksa|hapus|bayar|beli|konfirmasi|lanjut|ya|jalankan|unggah|berlangganan|pesan)\b/;
   var NAV_ACTION = /^(view|read|open|check|see|show|buka|lihat|baca|cek|periksa|tampilkan)\b/;
   var DENY = /^(deny|reject|decline|cancel|not now|skip|dismiss|no|don't|do not|keep|tolak|batalkan|batal|lewati|nanti saja|tidak|jangan|pertahankan)\b/;
@@ -663,14 +713,13 @@ private val PAGE_CORE = """
 
   function fingerprint(text) {
     var h1 = 0x811c9dc5, h2 = 0x01000193;
-    // Mask only volatile numbers (clock times, long ids /
-    // timestamps). Short numbers are meaning: a combined card
-    // going from 3 items to 2, or a repeat card for order 124
-    // after order 123, must not share the clicked fingerprint
-    // and stall forever.
+    // Mask only clock times. Every other number is meaning,
+    // short or long: a combined card going from 3 items to 2,
+    // or a repeat card for order 123457 after order 123456,
+    // must not share the clicked fingerprint and stall forever.
     var s = text.toLowerCase()
       .replace(/[0-9]{1,2}:[0-9]{2}(:[0-9]{2})?/g, '#time')
-      .replace(/[0-9]{6,}/g, '#') + '|' + location.pathname;
+      + '|' + location.pathname;
     for (var i = 0; i < s.length; i++) {
       var c = s.charCodeAt(i);
       h1 = Math.imul(h1 ^ c, 0x01000193);
@@ -719,8 +768,11 @@ private val PAGE_CORE = """
   function allowRank(text) {
     if (!text || text.length > 40) return -1;
     if (ALLOW_ONCE.test(text)) return 0;
-    if (ALLOW.test(text)) return 1;
+    // Always-allow synonyms before plain Allow: "allow always"
+    // and "allow for all chats" start with the Allow word but
+    // are standing grants (rank 3), never the narrow rank 1.
     if (ALLOW_ALWAYS.test(text)) return 3;
+    if (ALLOW.test(text)) return 1;
     if (/^(details?|more|learn more|detail|selengkapnya)\b/.test(text)) {
       return -1;
     }
@@ -971,7 +1023,13 @@ $BRIDGE_SEND
   function scan(force) {
     if (scanning) { scanQueued = true; return; }
     if (!enabled()) {
+      // Opted out (or never on): forget clicked/throttle state
+      // too, so a card that disappears while off and returns
+      // after a later opt-in is reported and clicked afresh
+      // instead of stalling on the pre-toggle fingerprint.
       present = {};
+      lastSentAt = {};
+      window.__museDeckAutoApproveClicked = {};
       return;
     }
     if (document.readyState !== 'complete') return;
@@ -1074,12 +1132,25 @@ $BRIDGE_SEND
 })();
 """.trimIndent()
 
-/** Dorong perubahan toggle/percaya tanpa membuat ulang WebView. */
+/**
+ * Dorong perubahan toggle/percaya tanpa membuat ulang WebView.
+ * Mematikan juga melupakan set clicked halaman (cermin forget
+ * native): kartu ulangan sesudah opt-in lagi tidak boleh macet
+ * di fingerprint yang diklik sebelum toggle. Menyalakan tidak
+ * pernah membersihkan — kartu yang masih di layar tetap
+ * memegang keadaan sekali-kliknya.
+ */
 fun autoApproveUpdateScript(enabled: Boolean): String {
     val value = if (enabled) "1" else "0"
+    val forget = if (enabled) {
+        ""
+    } else {
+        "window.__museDeckAutoApproveClicked = {}; "
+    }
     return "try { var h = location.hostname.toLowerCase(); " +
         "if (h === 'muse.ai' || h.endsWith('.muse.ai')) { " +
         "localStorage.setItem('__museDeckAutoApprove', '$value'); " +
+        forget +
         "if (window.__museDeckAutoApproveScan) " +
         "window.__museDeckAutoApproveScan(); " +
         "} } catch (e) {}"

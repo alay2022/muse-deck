@@ -470,8 +470,9 @@ ok("money/destructive action labels EN+ID found on marked cards");
   ok("unmarked context must be prose outside button labels");
 }
 
-// 20. Fingerprint: short numbers are meaning, volatile numbers
-// (clock, long ids) are masked; button count is included.
+// 20. Fingerprint: every number is meaning (short AND long —
+// a repeat card differing only in a long order id is a new
+// card); only clock times are masked; button count included.
 {
   const fpOf = (text, buttons = [btn("Allow"), btn("Deny")]) => {
     const body = new El("body");
@@ -488,10 +489,20 @@ ok("money/destructive action labels EN+ID found on marked cards");
     fpOf("Approve order 124 for the team"),
     "repeat card with a new short number is a new card",
   );
-  assert.equal(
+  assert.notEqual(
+    fpOf("Approve order 123456 for the team"),
+    fpOf("Approve order 123457 for the team"),
+    "repeat card with a new long number is a new card",
+  );
+  assert.notEqual(
     fpOf("Approve item 1234567890 for the team"),
     fpOf("Approve item 1234567899 for the team"),
-    "long id/timestamp masked",
+    "long ids are meaning, never masked",
+  );
+  assert.equal(
+    fpOf("Approve item 1234567890 for the team"),
+    fpOf("Approve item 1234567890 for the team"),
+    "identical long id is the same card",
   );
   assert.equal(
     fpOf("Approve this at 10:15 today please"),
@@ -504,7 +515,7 @@ ok("money/destructive action labels EN+ID found on marked cards");
       [btn("Allow"), btn("Allow"), btn("Deny")]),
     "button count change re-reports",
   );
-  ok("fingerprint keeps short numbers, masks volatile ones, counts buttons");
+  ok("fingerprint keeps all numbers, masks only clock, counts buttons");
 }
 
 // 21. Scan lifecycle: an identical repeat card after Gone is
@@ -573,6 +584,105 @@ ok("money/destructive action labels EN+ID found on marked cards");
   assert.equal(sent.filter(([k]) => k === "card").length, 3,
     "identical repeat after gone re-reports");
   ok("scan: gone clears clicked/throttle, repeat + combined change re-report");
+}
+
+// 22. Always-allow synonyms are rank 3 standing grants, never
+// the narrow rank-1 Allow they start with; a plain Allow in
+// the same card still beats them, Allow once beats all.
+{
+  for (const label of [
+    "Allow always",
+    "Approve always",
+    "Izinkan selalu",
+    "Allow for all chats",
+    "Always allow",
+    "Selalu izinkan",
+  ]) {
+    const body = new El("body");
+    const always = btn(label);
+    body.add(
+      card("Allow Muse to open example.com?", [always, btn("Deny")], marked),
+    );
+    const found = runFinder(body);
+    assert.equal(found.length, 1, label);
+    assert.equal(found[0].allowBtn, always, label);
+    assert.equal(found[0].rank, 3, `${label} must rank 3, not 1`);
+    // Plain Allow (rank 1) and Allow once (rank 0) stay narrower.
+    for (const [narrow, rank] of [["Allow", 1], ["Allow once", 0]]) {
+      const body2 = new El("body");
+      const narrowBtn = btn(narrow);
+      body2.add(
+        card(
+          "Allow Muse to open example.com?",
+          [btn(label), narrowBtn, btn("Deny")],
+          marked,
+        ),
+      );
+      const found2 = runFinder(body2);
+      assert.equal(found2[0].allowBtn, narrowBtn, `${narrow} beats ${label}`);
+      assert.equal(found2[0].rank, rank, narrow);
+    }
+  }
+  ok("always-allow synonyms rank 3 before plain allow");
+}
+
+// 23. Toggle off/on: a scan that finds the feature off forgets
+// clicked/throttle/present, so the identical card re-reports
+// after opt-in instead of stalling on the pre-toggle click.
+{
+  const scanSrc = rust
+    .split("  var lastSentAt = {{}};")[1]
+    .split("  window.__museDeckAutoApproveScan = function")[0]
+    .replaceAll("{{", "\u0001").replaceAll("}}", "\u0002")
+    .replaceAll("\u0001", "{").replaceAll("\u0002", "}");
+  const body = new El("body");
+  const sent = [];
+  const sandbox = {
+    document: {
+      body,
+      documentElement: body,
+      readyState: "complete",
+      querySelectorAll: (sel) => body.querySelectorAll(sel),
+    },
+    location: { pathname: "/chat/abc" },
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    setTimeout: (fn) => { fn(); return 0; },
+    console,
+  };
+  sandbox.window = sandbox;
+  sandbox.sent = sent;
+  sandbox.__museDeckAutoApproveClicked = {};
+  sandbox.__on = true;
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${core}\n` +
+      `function enabled() { return __on; }\n` +
+      `function send(kind, payload) { sent.push([kind, payload]); }\n` +
+      `var lastSentAt = {};\n${scanSrc}\nthis.__scan = scan;`,
+    sandbox,
+  );
+  body.add(
+    card("Allow Muse to open example.com?", [btn("Allow"), btn("Deny")], marked),
+  );
+  sandbox.__scan(true);
+  assert.equal(sent.filter(([k]) => k === "card").length, 1, "first report");
+  const fp = sent[0][1].fingerprint;
+  sandbox.__museDeckAutoApproveClicked[fp] = true;
+  sandbox.__scan(true);
+  assert.equal(sent.filter(([k]) => k === "card").length, 1,
+    "clicked card not re-reported while on");
+  // Toggle off (card disappears meanwhile), then back on: the
+  // identical repeat must report again immediately.
+  sandbox.__on = false;
+  sandbox.__scan(true);
+  assert.equal(
+    Object.keys(sandbox.__museDeckAutoApproveClicked).length, 0,
+    "off scan clears clicked state");
+  sandbox.__on = true;
+  sandbox.__scan(true);
+  assert.equal(sent.filter(([k]) => k === "card").length, 2,
+    "identical repeat after toggle re-reports");
+  ok("scan: toggle off clears clicked/throttle, repeat re-reports");
 }
 
 console.log(`\nALL ${passed} CHECKS PASSED`);

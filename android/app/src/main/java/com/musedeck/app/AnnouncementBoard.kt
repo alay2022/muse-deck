@@ -1,7 +1,7 @@
 package com.musedeck.app
 
 /**
- * Papan pengumuman v0.5.2 (announcement board).
+ * Papan pengumuman v0.5.3 (announcement board).
  *
  * Sengaja TIDAK digerbangi penanda "sudah dilihat" tersimpan
  * (beda dengan tour "Yang baru" di UiLanguage.kt): papan tampil
@@ -14,7 +14,7 @@ package com.musedeck.app
  * desktop: src/announcement.ts + copy di src/i18n.ts — id dan
  * isi jaga tetap sinkron (tests/announcement-board.test.mjs).
  */
-const val ANNOUNCEMENT_VERSION = "0.5.2"
+const val ANNOUNCEMENT_VERSION = "0.5.3"
 
 /** Tautan gabung komunitas, dibuka di browser sistem. */
 const val ANNOUNCEMENT_JOIN_URL = "https://lynk.id/morphosis"
@@ -158,6 +158,20 @@ val ANNOUNCEMENT_SECTIONS: List<AnnouncementSection> = listOf(
                 titleEn = "Voice call, TCP-only (UDP blocked)",
                 bodyId = "Dikte dan panggilan suara sekarang bisa dipakai saat VPN nyala: media panggilan hanya TCP dan UDP diblokir, jadi tidak bisa bocor di luar jalur lewat UDP, dan peredam gema tetap nyala. Di Windows media TCP mengikuti kebijakan jalur; di macOS/Linux dan Android media bisa langsung atau lewat tunnel tergantung jalur, dan server media bisa melihat IP asal media itu — DWYOR. Saklar blokir penuh ada di Privasi di kedua platform, dan panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
                 bodyEn = "Dictation and voice call now work with the VPN on: call media is TCP-only and UDP is blocked, so it cannot leak around the route over UDP, and echo cancellation stays on. On Windows the TCP media follows the route policy; on macOS/Linux and Android it may go direct or through the tunnel depending on the route, and the media server can see the IP the media exits from — DWYOR. A full-block toggle lives in Privacy on both platforms, and a call drops when the route changes, the app locks, or the account sleeps."
+            ),
+            AnnouncementItem(
+                id = "no-freeze",
+                titleId = "Tidak freeze saat rotasi akun",
+                titleEn = "No freeze when rotating accounts",
+                bodyId = "Pindah antar akun tidak lagi membuat aplikasi freeze: scan persetujuan jalan saat idle, akun tersembunyi diperlambat, dan simpan state digabung.",
+                bodyEn = "Switching between accounts no longer freezes the app: approval scans run when idle, hidden accounts are throttled, and state saves are coalesced."
+            ),
+            AnnouncementItem(
+                id = "linux-arm64",
+                titleId = "Build Linux arm64",
+                titleEn = "Linux arm64 build",
+                bodyId = "Linux sekarang punya unduhan x64 dan arm64 (.deb dan AppImage) di halaman rilis yang sama.",
+                bodyEn = "Linux now ships both x64 and arm64 downloads (.deb and AppImage) on the same release page."
             )
         )
     ),

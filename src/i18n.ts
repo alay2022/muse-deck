@@ -1462,14 +1462,14 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "That is it — same app, fewer surprises. The full list is in the changelog on GitHub.",
     id: "Itu saja — aplikasi yang sama, lebih sedikit kejutan. Daftar lengkapnya ada di changelog di GitHub.",
   },
-  // Announcement board (v0.5.2) — shown on every launch, closing
+  // Announcement board (v0.5.3) — shown on every launch, closing
   // only hides it for the session (see announcement.ts). The
   // Android twin copy lives in AnnouncementBoard.kt; keep in sync.
-  announcementOpen: { en: "What's new in v0.5.2", id: "Yang baru di v0.5.2" },
-  announcementTitle: { en: "Welcome to Muse Deck v0.5.2", id: "Selamat datang di Muse Deck v0.5.2" },
+  announcementOpen: { en: "What's new in v0.5.3", id: "Yang baru di v0.5.3" },
+  announcementTitle: { en: "Welcome to Muse Deck v0.5.3", id: "Selamat datang di Muse Deck v0.5.3" },
   announcementIntro: {
-    en: "Auto-approve now approves ALL recognised cards by default (DWYOR) — no trust list, no waiting cards. Everything from v0.5.0 is still below.",
-    id: "Auto-approve sekarang menyetujui SEMUA kartu yang dikenali secara bawaan (DWYOR) — tanpa daftar percaya, tanpa kartu menunggu. Semua dari v0.5.0 tetap ada di bawah ini.",
+    en: "Auto-approve now approves ALL recognised cards by default (DWYOR) — no trust list, no waiting cards. Voice call, no-freeze rotation and Linux arm64 are new too; everything from v0.5.0 is still below.",
+    id: "Auto-approve sekarang menyetujui SEMUA kartu yang dikenali secara bawaan (DWYOR) — tanpa daftar percaya, tanpa kartu menunggu. Panggilan suara, rotasi tanpa freeze, dan Linux arm64 juga baru; semua dari v0.5.0 tetap ada di bawah ini.",
   },
   announcementSectionRoom: { en: "Roomchat, much more capable", id: "Roomchat, jauh lebih lengkap" },
   announcementBothActiveTitle: { en: "Both-active standby", id: "Standby both-active" },
@@ -1549,6 +1549,16 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "Dictation and voice call now work with the VPN on: call media is TCP-only and UDP is blocked, so it cannot leak around the route over UDP, and echo cancellation stays on. On Windows the TCP media follows the route policy; on macOS/Linux and Android it may go direct or through the tunnel depending on the route, and the media server can see the IP the media exits from — DWYOR. A full-block toggle lives in Privacy on both platforms, and a call drops when the route changes, the app locks, or the account sleeps.",
     id: "Dikte dan panggilan suara sekarang bisa dipakai saat VPN nyala: media panggilan hanya TCP dan UDP diblokir, jadi tidak bisa bocor di luar jalur lewat UDP, dan peredam gema tetap nyala. Di Windows media TCP mengikuti kebijakan jalur; di macOS/Linux dan Android media bisa langsung atau lewat tunnel tergantung jalur, dan server media bisa melihat IP asal media itu — DWYOR. Saklar blokir penuh ada di Privasi di kedua platform, dan panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
   },
+  announcementNoFreezeTitle: { en: "No freeze when rotating accounts", id: "Tidak freeze saat rotasi akun" },
+  announcementNoFreezeBody: {
+    en: "Switching between accounts no longer freezes the app: approval scans run when idle, hidden accounts are throttled, and state saves are coalesced.",
+    id: "Pindah antar akun tidak lagi membuat aplikasi freeze: scan persetujuan jalan saat idle, akun tersembunyi diperlambat, dan simpan state digabung.",
+  },
+  announcementLinuxArm64Title: { en: "Linux arm64 build", id: "Build Linux arm64" },
+  announcementLinuxArm64Body: {
+    en: "Linux now ships both x64 and arm64 downloads (.deb and AppImage) on the same release page.",
+    id: "Linux sekarang punya unduhan x64 dan arm64 (.deb dan AppImage) di halaman rilis yang sama.",
+  },
   announcementSectionAndroidTour: { en: "Android & the tour", id: "Android & panduan" },
   announcementAndroidRoomTitle: { en: "Android: Room tab", id: "Android: tab Room" },
   announcementAndroidRoomBody: {
@@ -1569,8 +1579,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   announcementJoinGroup: { en: "Join WhatsApp group ↗", id: "Gabung grup WhatsApp ↗" },
   announcementClose: { en: "Close", id: "Tutup" },
   announcementEveryLaunchNote: {
-    en: "This board shows every time you open Muse Deck v0.5.2. Closing it only hides it for now — reopen it any time with the megaphone button in the left rail.",
-    id: "Papan ini tampil tiap kamu membuka Muse Deck v0.5.2. Menutupnya hanya menyembunyikan untuk sekarang — buka lagi kapan saja lewat tombol megafon di rail kiri.",
+    en: "This board shows every time you open Muse Deck v0.5.3. Closing it only hides it for now — reopen it any time with the megaphone button in the left rail.",
+    id: "Papan ini tampil tiap kamu membuka Muse Deck v0.5.3. Menutupnya hanya menyembunyikan untuk sekarang — buka lagi kapan saja lewat tombol megafon di rail kiri.",
   },
   tourOfferToast: {
     en: "New here? Take the tour in App, backup & lock — or set your app language there.",

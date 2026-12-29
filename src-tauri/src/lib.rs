@@ -563,9 +563,11 @@ fn sanitize_loaded_state(state: &mut store::State) {
             && media::valid_kind(&permission.kind)
             && media::sanitize_host(&permission.host).is_some()
     });
-    // Auto-approve: trust entries are re-validated on load. The
-    // enabled flag is the user's own stored choice and survives;
-    // backup import is the path that forces it off (backup.rs).
+    // Auto-approve: trust entries are re-validated on load, and
+    // the one-time ALL-default migration runs here (a stored
+    // off from before the marker turns ON once; an opt-out
+    // stored with the marker survives). Backup import is the
+    // path that forces it off (backup.rs).
     for account in &mut state.accounts {
         account.auto_approve = std::mem::take(&mut account.auto_approve).sanitized(false);
     }
@@ -743,9 +745,11 @@ fn refresh_auto_approve(app: &AppHandle, account_id: &str) {
     }
 }
 
-/// Forget pending/approved auto-approve state for one account
-/// (sleep, delete, clear data): a stale card must not click or
-/// sit in the inbox after its page is gone.
+/// Forget pending/approved/clicked auto-approve state for one
+/// account (sleep, delete, clear data, opt-out): a stale card
+/// must not click or sit in the inbox after its page is gone,
+/// and an identical repeat card after wake/re-enable must be
+/// decided afresh instead of stalling on the clicked set.
 fn forget_auto_approve(app: &AppHandle, account_id: &str) {
     let state = app.state::<AppState>();
     state
@@ -758,6 +762,11 @@ fn forget_auto_approve(app: &AppHandle, account_id: &str) {
         .lock()
         .unwrap()
         .retain(|(id, _), _| id != account_id);
+    state
+        .auto_approve_clicked
+        .lock()
+        .unwrap()
+        .retain(|(id, _)| id != account_id);
 }
 
 fn clear_auto_approve_state(app: &AppHandle) {
@@ -772,11 +781,15 @@ fn clear_auto_approve_state(app: &AppHandle) {
 /// the page confirms back over the signal channel and only then
 /// does the click enter the log.
 fn eval_auto_approve_click(app: &AppHandle, card: &autoapprove::PendingCard) {
-    // The card alone does not say which mode approved it: read
-    // the account's live config. Approve-ALL skips the page-side
-    // checkout/destructive/rank/read-only guards (DWYOR); a
-    // missing account fails back to the guarded legacy script.
-    let approve_all = {
+    // Re-check gates + opt-out at the last moment, not just at
+    // decision time: a lock, sleep, route block, or toggle-off
+    // landing between the decision and this eval (a multi-card
+    // re-evaluate loop, a slow webview) must stop the click.
+    // The card alone does not say which mode approved it, so
+    // read the account's live config in the same pass.
+    // Approve-ALL skips the page-side checkout/destructive/
+    // rank/read-only guards (DWYOR).
+    let live = {
         let state = app.state::<AppState>();
         let store = state.store.lock().unwrap();
         store
@@ -784,8 +797,22 @@ fn eval_auto_approve_click(app: &AppHandle, card: &autoapprove::PendingCard) {
             .accounts
             .iter()
             .find(|a| a.id == card.account_id)
-            .map(|a| a.auto_approve.approve_all)
-            .unwrap_or(false)
+            .map(|a| (a.auto_approve.enabled, a.auto_approve.approve_all))
+    };
+    let approve_all = match live {
+        Some((true, approve_all)) if auto_approve_gates_open(app, &card.account_id) => approve_all,
+        _ => {
+            // Refused at the gate: drop the approved entry so
+            // the still-visible card re-reports and is decided
+            // afresh once the gates reopen, instead of sitting
+            // invisible until the entry expires.
+            app.state::<AppState>()
+                .auto_approve_approved
+                .lock()
+                .unwrap()
+                .remove(&(card.account_id.clone(), card.fingerprint.clone()));
+            return;
+        }
     };
     if let Some(webview) = app.get_webview(&account_label(&card.account_id)) {
         let _ = webview.eval(autoapprove::click_script(
@@ -799,6 +826,13 @@ fn eval_auto_approve_click(app: &AppHandle, card: &autoapprove::PendingCard) {
                 ),
             approve_all,
         ));
+    } else {
+        // No page to click in: same refusal cleanup as above.
+        app.state::<AppState>()
+            .auto_approve_approved
+            .lock()
+            .unwrap()
+            .remove(&(card.account_id.clone(), card.fingerprint.clone()));
     }
 }
 
@@ -845,6 +879,19 @@ fn reevaluate_pending_auto_approve(app: &AppHandle, account_id: &str) {
         if state.auto_approve_clicked.lock().unwrap().contains(&key) {
             continue;
         }
+        // An approved click already in flight (confirmation not
+        // yet back) must not be eval'd twice; an expired one
+        // whose confirmation never arrived is dropped and the
+        // card is decided afresh here.
+        {
+            let mut approved = state.auto_approve_approved.lock().unwrap();
+            if let Some(entry) = approved.get(&key) {
+                if entry.expires > std::time::Instant::now() {
+                    continue;
+                }
+                approved.remove(&key);
+            }
+        }
         state.auto_approve_approved.lock().unwrap().insert(
             key,
             ApprovedClick {
@@ -871,7 +918,7 @@ fn handle_auto_approve_signal(app: &AppHandle, account_id: &str, signal: autoapp
             }
             let key = (account_id.to_string(), report.fingerprint.clone());
             if state.auto_approve_clicked.lock().unwrap().contains(&key) {
-                return; // one click per card, ever, per session
+                return; // one click per card while it stays present
             }
             // An approved entry whose confirmation never arrived
             // expires: drop it so the card is decided afresh
@@ -1006,11 +1053,18 @@ fn handle_auto_approve_signal(app: &AppHandle, account_id: &str, signal: autoapp
                 .remove(&(account_id.to_string(), fingerprint));
         }
         autoapprove::Signal::Gone(fingerprint) => {
+            // That card instance ended: forget pending, approved,
+            // and clicked state for it, so an identical repeat
+            // card later is reported and clicked afresh instead
+            // of stalling on the old fingerprint forever.
+            let key = (account_id.to_string(), fingerprint.clone());
             let mut pending = state.auto_approve_pending.lock().unwrap();
             let before = pending.len();
             pending.retain(|p| !(p.account_id == account_id && p.fingerprint == fingerprint));
             let changed = pending.len() != before;
             drop(pending);
+            state.auto_approve_approved.lock().unwrap().remove(&key);
+            state.auto_approve_clicked.lock().unwrap().remove(&key);
             if changed {
                 emit_state(app);
             }

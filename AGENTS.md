@@ -65,10 +65,14 @@ updating must never be forced through onboarding.
   recognised card clicks, including send/post/upload, connector
   writes, delete/destructive, checkout/payment/order/price, and
   Always allow when nothing narrower is offered; no trust list
-  needed. A stored off (opt-out) stays off; first manual enable
+  needed. A pre-ALL stored off migrates ON once
+  (`all_default_migrated` marker); an opt-out stored with the
+  marker stays off; first manual enable
   requires the DWYOR warning acknowledgement and always selects
-  ALL; backup import forces it off. Gates (locked / sleeping /
-  route blocked) still stop clicks, and unrecognised cards go
+  ALL; backup import forces it off (born marked, never
+  migrates on). Gates (locked / sleeping /
+  route blocked) still stop clicks — re-checked immediately
+  before the click eval on both platforms — and unrecognised cards go
   to the decision inbox unclicked. The legacy trusted-only path
   (site/category/chat + smart, money/destructive/Always-allow
   gated) exists only for a stored `approve_all = false`; no UI
@@ -80,9 +84,13 @@ updating must never be forced through onboarding.
   the click from Always allow, pure details/more is never a
   candidate, Send/Post stay 2; legacy Always-allow gate is
   rank 3 exactly. Unmarked context must be prose outside the
-  button labels. Fingerprint masks only clock/long numbers
-  (short counts are meaning) and includes button count; Gone
-  clears clicked/throttle so an identical repeat re-reports.
+  button labels. Always-allow synonyms (allow/approve always,
+  izinkan selalu, allow for all chats) rank 3 before plain
+  Allow. Fingerprint masks only clock times (every number,
+  short or long, is meaning) and includes button count; Gone
+  and forget (sleep/opt-out) clear native+page clicked state
+  so an identical repeat re-reports. Signal transport cap is
+  65536 both platforms, sized for a full 4000-char summary.
   Combined marked cap is 32 buttons. Keep the
   Rust/Kotlin/page keyword lists and finder core in sync
   (tests/auto-approve.test.mjs).

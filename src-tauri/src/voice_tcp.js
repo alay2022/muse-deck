@@ -306,7 +306,17 @@ function installVoiceTcp(isBlocked, gumGate) {
         }
         return Promise.resolve();
       }
-      return nativeFns.addIceCandidate.apply(this, arguments);
+      // Forward a plain copy read once: a getter on the original
+      // object could answer TCP to the check above and UDP to the
+      // native WebIDL conversion (TOCTOU).
+      var copy = candidate ? {
+        candidate: text || '',
+        sdpMid: candidate.sdpMid != null ? candidate.sdpMid : null,
+        sdpMLineIndex: candidate.sdpMLineIndex != null ? candidate.sdpMLineIndex : null,
+        usernameFragment: candidate.usernameFragment != null ? candidate.usernameFragment : null
+      } : null;
+      var rest = Array.prototype.slice.call(arguments, 1);
+      return nativeFns.addIceCandidate.apply(this, [copy].concat(rest));
     };
     // setConfiguration re-opens the ICE server list after
     // construction; it gets exactly the constructor sanitiser

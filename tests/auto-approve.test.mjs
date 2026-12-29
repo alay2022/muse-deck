@@ -125,16 +125,30 @@ ok("page finder core identical desktop/Android");
 
 // Finder hardening stays in sync: navigation rank below Always
 // allow, Keep deny, 32-button combined cap, prose-only context,
-// short-number fingerprint, gone clears clicked state, and the
-// legacy Always-allow gate is rank 3 exactly (rank 4 nav is not
-// a standing grant) in decide + click script on both platforms.
+// all-numbers fingerprint (only clock masked), gone clears
+// clicked state, and the legacy Always-allow gate is rank 3
+// exactly (rank 4 nav is not a standing grant) in decide +
+// click script on both platforms.
 for (const [name, text] of [["rust", rust], ["kotlin", kotlin]]) {
   assert.ok(text.includes("NAV_ACTION"), `${name} nav rank`);
   assert.ok(text.includes("return 4"), `${name} nav rank 4`);
   assert.ok(text.includes("keep|tolak"), `${name} DENY keep`);
   assert.ok(text.includes("rootButtons.length > 32"), `${name} cap 32`);
   assert.ok(text.includes("function contextText"), `${name} prose context`);
-  assert.ok(text.includes("[0-9]{6,}"), `${name} fingerprint masking`);
+  assert.ok(!text.includes(".replace(/[0-9]{6,}/g"),
+    `${name} long numbers never masked`);
+  assert.ok(text.includes("#time"), `${name} clock masking only`);
+  for (const synonym of ["allow always", "approve always",
+    "izinkan selalu", "allow for all chats"]) {
+    assert.ok(text.includes(synonym), `${name} synonym ${synonym}`);
+  }
+  // Always-allow rank is tested before plain Allow, so the
+  // synonyms cannot fall into the narrow rank-1 bucket.
+  assert.ok(
+    text.indexOf("ALLOW_ALWAYS.test(text)) return 3") <
+      text.indexOf("ALLOW.test(text)) return 1"),
+    `${name} always rank before allow rank`,
+  );
   assert.ok(
     text.includes("delete window.__museDeckAutoApproveClicked[fp]"),
     `${name} gone clears clicked`,
@@ -236,5 +250,53 @@ for (const key of approveKeys) {
   assert.ok(entry.includes("id:"), `${key} missing id`);
 }
 ok(`i18n EN/ID complete for ${approveKeys.length} auto-approve keys`);
+
+// Six HIGH regressions, both platforms: (1) Gone/forget clear
+// the native clicked set so a repeat card after Gone/sleep/
+// toggle re-decides; (2) a full 4000-char summary fits the
+// transport cap; (3) one-time ALL-default migration marker,
+// backup import born marked+off; (4) Android approved expiry
+// is checked at report time; (5) gates/opt-out re-checked
+// immediately before the click eval.
+{
+  // (1) Desktop Gone + forget remove clicked; Android twins.
+  assert.match(lib, /Signal::Gone\(fingerprint\) => \{[\s\S]{0,900}auto_approve_clicked\.lock\(\)\.unwrap\(\)\.remove\(&key\)/);
+  assert.match(lib, /fn forget_auto_approve[\s\S]{0,700}auto_approve_clicked/);
+  assert.match(mainActivity, /"gone" -> \{[\s\S]{0,500}clickedAutoApprove\.remove\(key\)/);
+  assert.match(mainActivity, /fun forgetAutoApprove[\s\S]{0,500}clickedAutoApprove\.removeAll/);
+  // Page twins: off-scan and toggle-off push forget clicked.
+  for (const [name, text] of [["rust", rust], ["kotlin", kotlin]]) {
+    assert.ok(
+      text.includes("window.__museDeckAutoApproveClicked = {}"),
+      `${name} toggle-off forgets page clicked`,
+    );
+  }
+  // (2) Transport caps fit the 4000-char summary, same number.
+  assert.match(rust, /SIGNAL_QUERY_CAP: usize = 65536/);
+  assert.match(rust, /query\.len\(\) > SIGNAL_QUERY_CAP/);
+  assert.ok(!rust.includes("query.len() > 4096"), "old query cap gone");
+  assert.match(kotlin, /AUTO_APPROVE_REPORT_JSON_CAP = 65536/);
+  assert.match(mainActivity, /json\.length > AUTO_APPROVE_REPORT_JSON_CAP/);
+  assert.ok(!mainActivity.includes("json.length > 4096"), "old bridge cap gone");
+  // (3) Migration marker everywhere it must persist.
+  assert.match(rust, /pub all_default_migrated: bool/);
+  assert.match(rust, /!self\.all_default_migrated && !self\.enabled/);
+  assert.match(kotlin, /val allDefaultMigrated: Boolean = true/);
+  assert.match(kotlin, /!allDefaultMigrated && !enabled/);
+  assert.match(androidStore, /"autoApproveAllDefaultMigrated"/);
+  assert.match(backup, /sanitized\(true\)/);
+  // (4) Android report path checks approved expiry (desktop
+  // already did); re-evaluate paths on both platforms too.
+  assert.match(mainActivity, /val inFlight = approvedAutoApprove\[key\][\s\S]{0,400}expiresMs >\s*\n?\s*System\.currentTimeMillis\(\)/);
+  assert.match(lib, /entry\.expires > std::time::Instant::now\(\)/);
+  // (5) Eval-time recheck: desktop gates+enabled inside
+  // eval_auto_approve_click, Android enabled/sleeping/blocked/
+  // host inside evalAutoApproveClick; refusal drops approved.
+  assert.match(lib, /fn eval_auto_approve_click[\s\S]{0,1600}auto_approve_gates_open\(app, &card\.account_id\)/);
+  assert.match(lib, /fn eval_auto_approve_click[\s\S]{0,2200}auto_approve_approved[\s\S]{0,200}\.remove\(/);
+  assert.match(mainActivity, /fun evalAutoApproveClick[\s\S]{0,900}account\.sleeping \|\| vpnState\.blocked/);
+  assert.match(mainActivity, /fun evalAutoApproveClick[\s\S]{0,1400}approvedAutoApprove\.remove\(/);
+  ok("six HIGH regressions pinned desktop/Android");
+}
 
 console.log(`\nALL ${passed} CHECKS PASSED`);

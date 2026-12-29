@@ -285,6 +285,13 @@ function assertTcpOnlySdp(sdp, label) {
   await pc.addIceCandidate({ candidate: "" });
   assert.equal(calls.addIce.length, 3, "remote UDP candidate not added");
   assert.equal(calls.addIce[0].candidate, TCP_PASSIVE);
+  // Getter TOCTOU: TCP on first read, UDP after — native must
+  // receive the plain copy, never the flipping object.
+  let reads = 0;
+  const flip = { sdpMid: "0", get candidate() { return ++reads === 1 ? TCP_PASSIVE : UDP_SRFLX; } };
+  await pc.addIceCandidate(flip);
+  assert.equal(calls.addIce.at(-1).candidate, TCP_PASSIVE, "getter-flip candidate copied once");
+  assert.notEqual(calls.addIce.at(-1), flip);
 
   await pc.setRemoteDescription({ type: "answer", sdp: SDP });
   assertTcpOnlySdp(pc._remote.sdp, "setRemoteDescription stored");
@@ -727,12 +734,12 @@ assert.doesNotMatch(i18n, /WebRTC stays blocked/);
 assert.doesNotMatch(mainKt, /WebRTC stays blocked|WebRTC tetap diblokir/);
 ok("copy: voice call TCP-only EN/ID, tour + announcement both platforms");
 
-// README must not attribute unreleased work to v0.5.2, and the
+// README attributes released work to v0.5.3, and the
 // residual embedded-frame limit is stated honestly.
-assert.match(readme, /Unreleased[^]*auto-approve approves \*\*ALL\*\*/);
-assert.doesNotMatch(readme, /New in \*\*v0\.5\.2\*\*: auto-approve approves/);
+assert.match(readme, /New in \*\*v0\.5\.3\*\*: auto-approve approves \*\*ALL\*\*/);
+assert.match(readme, /New in \*\*v0\.5\.3\*\*: auto-approve approves/);
 assert.match(readme, /embedded frame on macOS\/Linux/);
 assert.match(i18n, /embedded frame on macOS\/Linux/);
-ok("README v0.5.2 attribution honest; residual frame limit in copy");
+ok("README v0.5.3 attribution honest; residual frame limit in copy");
 
 console.log(`\nALL ${passed} CHECKS PASSED`);

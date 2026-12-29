@@ -1,4 +1,4 @@
-// Announcement board v0.5.2: forced on every launch (desktop +
+// Announcement board v0.5.3: forced on every launch (desktop +
 // Android), closing hides it only for the session, a small button
 // reopens it, copy follows the app language EN/ID, and the join
 // button opens the community link in the system browser.
@@ -28,9 +28,9 @@ const androidStore = read(
   "../android/app/src/main/java/com/musedeck/app/Store.kt",
 );
 
-assert.equal(ANNOUNCEMENT_VERSION, "0.5.2");
+assert.equal(ANNOUNCEMENT_VERSION, "0.5.3");
 assert.equal(ANNOUNCEMENT_JOIN_URL, "https://lynk.id/morphosis");
-assert.match(androidBoard, /ANNOUNCEMENT_VERSION = "0\.5\.2"/);
+assert.match(androidBoard, /ANNOUNCEMENT_VERSION = "0\.5\.3"/);
 assert.match(
   androidBoard,
   /ANNOUNCEMENT_JOIN_URL = "https:\/\/lynk\.id\/morphosis"/,
@@ -44,7 +44,7 @@ const expectedIds = [
   "auto-invite", "generic-ai", "media", "import-export-invite",
   "roomy-ui", "schema-note",
   "accounts-projects", "folders", "project-meta", "token-info",
-  "connection-approvals", "no-vpn", "smart-approve", "voice-call",
+  "connection-approvals", "no-vpn", "smart-approve", "voice-call", "no-freeze", "linux-arm64",
   "android-tour", "android-room-tab", "complete-tour",
   "open-source", "bring-your-own",
 ];
@@ -82,7 +82,7 @@ ok("every board string has EN + ID copy (desktop i18n)");
 
 // The required content, in both languages, on both platforms.
 const phrases = [
-  "Welcome to Muse Deck v0.5.2", "Selamat datang di Muse Deck v0.5.2",
+  "Welcome to Muse Deck v0.5.3", "Selamat datang di Muse Deck v0.5.3",
   "Both-active", "both-active",
   "DMs, roles & permissions", "DM, role & izin",
   "Commander (komandan)", "Komandan (commander)",
@@ -156,7 +156,7 @@ assert.match(
 );
 assert.match(androidMain, /pendingAnnouncementAfterTour = true/);
 assert.doesNotMatch(androidMain + androidStore, /announcementSeen/i);
-assert.match(androidMain, /"✨",\s*s\(\s*"Yang baru di v0\.5\.2/);
+assert.match(androidMain, /"✨",\s*s\(\s*"Yang baru di v0\.5\.3/);
 assert.match(
   androidMain,
   /openExternal\(Uri\.parse\(ANNOUNCEMENT_JOIN_URL\)\)/,

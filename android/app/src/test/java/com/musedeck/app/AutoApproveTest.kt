@@ -126,10 +126,12 @@ class AutoApproveTest {
     fun storedConfigDefaultsAndExplicitValues() {
         fun stored(
             enabled: Boolean?, approveAll: Boolean?,
-            smart: Boolean? = null, warned: Boolean? = null
+            smart: Boolean? = null, warned: Boolean? = null,
+            migrated: Boolean? = null
         ) = autoApproveConfigFromStored(
             enabled, approveAll, smart, warned,
-            emptyList(), emptyList(), emptyList()
+            emptyList(), emptyList(), emptyList(),
+            allDefaultMigrated = migrated
         )
         // Old account JSON, fields missing: default on + ALL.
         val missing = stored(null, null)
@@ -137,20 +139,33 @@ class AutoApproveTest {
         assertTrue(missing.approveAll)
         assertFalse(missing.smart)
         assertFalse(missing.warned)
-        // Existing explicit off stays off (restart/opt-out).
-        val off = stored(false, null)
-        assertFalse(off.enabled)
-        assertTrue(off.approveAll)
+        assertTrue(missing.allDefaultMigrated)
+        // One-time migration: a stored off from before the
+        // marker (off was that build's default, never an
+        // opt-out) turns ON in ALL mode and gains the marker.
+        val migrated = stored(false, null, smart = true)
+        assertTrue(migrated.enabled)
+        assertTrue(migrated.approveAll)
+        assertFalse(migrated.smart)
+        assertTrue(migrated.allDefaultMigrated)
+        // An opt-out made after the migration (marker stored)
+        // stays off across loads, forever.
+        val optedOut = stored(false, true, migrated = true)
+        assertFalse(optedOut.enabled)
+        assertTrue(optedOut.approveAll)
+        assertTrue(optedOut.allDefaultMigrated)
         // Existing enabled=true expands to ALL.
         val expanded = stored(true, null)
         assertTrue(expanded.enabled)
         assertTrue(expanded.approveAll)
-        // Explicit legacy values are preserved.
+        // Explicit legacy values are preserved; a pre-migration
+        // legacy account only gains the marker, never widens.
         val legacy = stored(true, false, smart = true, warned = true)
         assertTrue(legacy.enabled)
         assertFalse(legacy.approveAll)
         assertTrue(legacy.smart)
         assertTrue(legacy.warned)
+        assertTrue(legacy.allDefaultMigrated)
     }
 
     @Test
@@ -163,6 +178,10 @@ class AutoApproveTest {
         assertFalse(imported.smart)
         assertFalse(imported.warned)
         assertTrue(imported.approveAll)
+        // Imported off carries the migration marker: the next
+        // plain load must not migrate it ON.
+        assertTrue(imported.allDefaultMigrated)
+        assertFalse(imported.sanitized().enabled)
         assertEquals(listOf("example.com"), imported.trustedSites)
         assertEquals(
             AutoApproveDecision.Ignore,
@@ -514,6 +533,37 @@ class AutoApproveTest {
         assertFalse(init.contains("127.0.0.1"))
         val update = autoApproveUpdateScript(enabled = true)
         assertTrue(update.contains("__museDeckAutoApprove', '1'"))
+        // Turning on never clears the clicked set; turning off
+        // forgets it (native forget twin), and a scan that finds
+        // the feature off forgets clicked/throttle too, so a
+        // repeat card after Gone/sleep/toggle re-reports.
+        assertFalse(update.contains("__museDeckAutoApproveClicked = {}"))
+        val updateOff = autoApproveUpdateScript(enabled = false)
+        assertTrue(updateOff.contains("__museDeckAutoApprove', '0'"))
+        assertTrue(updateOff.contains("__museDeckAutoApproveClicked = {}"))
+        assertTrue(
+            init.contains("window.__museDeckAutoApproveClicked = {};")
+        )
+        assertTrue(
+            init.contains(
+                "delete window.__museDeckAutoApproveClicked[fp]"
+            )
+        )
+        // Always-allow synonyms are standing grants, and long
+        // numbers are fingerprint meaning (never masked). The
+        // bridge cap fits a full 4000-char escaped summary.
+        for (synonym in listOf(
+            "allow always", "approve always",
+            "izinkan selalu", "allow for all chats"
+        )) {
+            assertTrue("missing synonym $synonym", init.contains(synonym))
+        }
+        assertFalse(init.contains("[0-9]{6,}"))
+        assertTrue(AUTO_APPROVE_REPORT_JSON_CAP >= 65536)
+        assertTrue(
+            AUTO_APPROVE_REPORT_JSON_CAP >
+                AUTO_APPROVE_SUMMARY_CAP * 6
+        )
         val click = autoApproveClickScript(
             "abc123", "Allow Muse to open example.com?"
         )

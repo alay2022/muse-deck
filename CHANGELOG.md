@@ -3,7 +3,7 @@
 All notable changes to Muse Deck. Release downloads and checksums are on
 [GitHub Releases](https://github.com/moccalatte/muse-deck/releases).
 
-## Unreleased
+## v0.5.3
 
 - **Account rotation no longer freezes** — auto-approve scans
   are idle-scheduled and coalesced, throttled on hidden
@@ -40,6 +40,8 @@ All notable changes to Muse Deck. Release downloads and checksums are on
   first manual turn-on still requires the DWYOR warning, gates
   (locked/sleeping/route blocked) still stop clicks, and every
   click is logged. Opt out per account in its sheet.
+- **Linux arm64** — `.deb` and AppImage for aarch64 Linux join
+  the x64 downloads on the same release page.
 - **Hardening pass** — voice `setConfiguration` gets the same
   STUN-drop/TURN-TCP sanitiser as the constructor, the native
   RTC constructor is no longer recoverable through the

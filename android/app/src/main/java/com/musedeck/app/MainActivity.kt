@@ -534,7 +534,7 @@ class MainActivity : AppCompatActivity() {
     private var agentProbeCursor: Int = 0
     private var tourMode: TourMode = TourMode.FIRST_RUN
     private var pendingWhatsNew: Boolean = false
-    // Papan pengumuman v0.5.2: paksa tampil tiap aplikasi dibuka,
+    // Papan pengumuman v0.5.3: paksa tampil tiap aplikasi dibuka,
     // tanpa penanda "sudah dilihat" — tutup hanya untuk sesi ini,
     // tombol ✨ di header Chat membukanya lagi (AnnouncementBoard.kt).
     private var announcementDialog: AlertDialog? = null
@@ -1547,7 +1547,7 @@ class MainActivity : AppCompatActivity() {
             pendingRoomDmPeer = null
             openRoomFromNotification(slug, dmPeer)
         }
-        // Papan pengumuman v0.5.2 dipaksa tampil tiap launch.
+        // Papan pengumuman v0.5.3 dipaksa tampil tiap launch.
         // Tour pertama (pengguna baru) jalan dulu supaya papan
         // dibaca dalam bahasa pilihan dan tidak menumpuk tour;
         // tour "Yang baru" sekali-tampil menunggu di belakang
@@ -2594,14 +2594,14 @@ class MainActivity : AppCompatActivity() {
             }
         bellFrame.addView(bellBadge)
         header.addView(bellFrame)
-        // Tombol kecil papan pengumuman v0.5.2: papan dipaksa
+        // Tombol kecil papan pengumuman v0.5.3: papan dipaksa
         // tampil tiap launch, tombol ini membukanya lagi sesudah
         // ditutup (tutup hanya untuk sesi ini).
         header.addView(navButton(
             "✨",
             s(
-                "Yang baru di v0.5.2 — buka papan pengumuman",
-                "What's new in v0.5.2 — open the announcement board"
+                "Yang baru di v0.5.3 — buka papan pengumuman",
+                "What's new in v0.5.3 — open the announcement board"
             )
         ) { showAnnouncementBoard() })
         content.addView(header)
@@ -18364,7 +18364,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Papan pengumuman v0.5.2: dipaksa tampil tiap aplikasi
+     * Papan pengumuman v0.5.3: dipaksa tampil tiap aplikasi
      * dibuka, tanpa penanda "sudah dilihat" tersimpan. Menutup
      * (tombol Tutup / Back / ketuk luar) hanya menyembunyikan
      * untuk sesi ini; launch berikutnya tampil lagi, dan tombol
@@ -18439,11 +18439,11 @@ class MainActivity : AppCompatActivity() {
             label(
                 s(
                     "Papan ini tampil tiap kamu membuka Muse Deck " +
-                        "v0.5.2. Menutupnya hanya menyembunyikan " +
+                        "v0.5.3. Menutupnya hanya menyembunyikan " +
                         "untuk sekarang — buka lagi kapan saja " +
                         "lewat tombol ✨ di atas tab Chat.",
                     "This board shows every time you open Muse " +
-                        "Deck v0.5.2. Closing it only hides it " +
+                        "Deck v0.5.3. Closing it only hides it " +
                         "for now — reopen it any time with the " +
                         "✨ button above the Chat tab."
                 ),
@@ -18453,8 +18453,8 @@ class MainActivity : AppCompatActivity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle(
                 s(
-                    "Selamat datang di Muse Deck v0.5.2",
-                    "Welcome to Muse Deck v0.5.2"
+                    "Selamat datang di Muse Deck v0.5.3",
+                    "Welcome to Muse Deck v0.5.3"
                 )
             )
             .setView(ScrollView(this).apply { addView(container) })
@@ -20541,7 +20541,11 @@ class MainActivity : AppCompatActivity() {
     ) {
         @JavascriptInterface
         fun report(kind: String, json: String) {
-            if (kind.length > 16 || json.length > 4096) return
+            if (kind.length > 16 ||
+                json.length > AUTO_APPROVE_REPORT_JSON_CAP
+            ) {
+                return
+            }
             if (kind !in setOf("card", "clicked", "click-missed", "gone")) {
                 return
             }
@@ -20558,8 +20562,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun forgetAutoApprove(accountId: String) {
+        // Pending/approved/clicked semua dilupakan (tidur,
+        // hapus, opt-out): kartu ulangan identik sesudah
+        // bangun/opt-in lagi diputuskan segar, tidak macet di
+        // set clicked lama.
         pendingAutoApprove.removeAll { it.accountId == accountId }
         approvedAutoApprove.keys.removeAll { it.first == accountId }
+        clickedAutoApprove.removeAll { it.first == accountId }
         updateBellBadge()
     }
 
@@ -20570,14 +20579,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun evalAutoApproveClick(card: PendingApprovalCard) {
-        // Baca ulang config tersimpan saat klik dievaluasi:
-        // pengguna yang baru saja mematikan (race toggle)
-        // tidak boleh tetap kena klik dari keputusan lama.
-        val config = accounts.firstOrNull { it.id == card.accountId }
-            ?.autoApprove ?: return
-        if (!config.enabled) return
-        val approveAll = config.approveAll
-        webViews[card.accountId]?.evaluateJavascript(
+        // Periksa ulang gerbang + opt-out di saat terakhir,
+        // bukan hanya saat keputusan: toggle-off, tidur, route
+        // terblokir, atau pindah host yang mendarat di antara
+        // keputusan dan eval ini harus menghentikan klik.
+        val account = accounts.firstOrNull { it.id == card.accountId }
+        val web = webViews[card.accountId]
+        val host = web?.url?.let { Uri.parse(it).host }
+        if (account == null || !account.autoApprove.enabled ||
+            account.sleeping || vpnState.blocked ||
+            web == null || !isMuseHost(host)
+        ) {
+            // Ditolak gerbang: buang entri approved supaya kartu
+            // yang masih terlihat melapor lagi dan diputuskan
+            // segar saat gerbang terbuka, bukan tak terlihat
+            // sampai entrinya kedaluwarsa.
+            approvedAutoApprove.remove(
+                card.accountId to card.fingerprint
+            )
+            return
+        }
+        val approveAll = account.autoApprove.approveAll
+        web.evaluateJavascript(
             autoApproveClickScript(
                 card.fingerprint, card.summary,
                 readOnlyGuard = !approveAll && card.category in setOf(
@@ -20613,6 +20636,17 @@ class MainActivity : AppCompatActivity() {
         for ((card, matchedBy) in toClick) {
             val key = card.accountId to card.fingerprint
             if (key in clickedAutoApprove) continue
+            // Klik approved yang masih terbang (konfirmasi belum
+            // balik) tidak dieval dua kali; yang kedaluwarsa
+            // tanpa konfirmasi dibuang dan kartunya diputuskan
+            // segar di sini.
+            val inFlight = approvedAutoApprove[key]
+            if (inFlight != null) {
+                if (inFlight.expiresMs > System.currentTimeMillis()) {
+                    continue
+                }
+                approvedAutoApprove.remove(key)
+            }
             approvedAutoApprove[key] = ApprovedAutoApproveClick(
                 card, matchedBy,
                 System.currentTimeMillis() + 30_000L
@@ -20652,10 +20686,20 @@ class MainActivity : AppCompatActivity() {
                     rank = payload.optInt("rank", 3)
                 ).sanitized() ?: return
                 val key = accountId to report.fingerprint
-                if (key in clickedAutoApprove ||
-                    key in approvedAutoApprove
-                ) {
-                    return // sekali klik per kartu per sesi
+                if (key in clickedAutoApprove) {
+                    return // sekali klik per kartu selagi tampil
+                }
+                // Entri approved yang konfirmasinya tidak pernah
+                // tiba kedaluwarsa: buang supaya kartu diputuskan
+                // segar, bukan tak terlihat selamanya.
+                val inFlight = approvedAutoApprove[key]
+                if (inFlight != null) {
+                    if (inFlight.expiresMs >
+                        System.currentTimeMillis()
+                    ) {
+                        return
+                    }
+                    approvedAutoApprove.remove(key)
                 }
                 val chat = sanitizeTrustChat(uri.path ?: "") ?: ""
                 val card = PendingApprovalCard(
@@ -20755,7 +20799,13 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             "gone" -> {
+                // Instans kartu itu berakhir: lupakan pending,
+                // approved, dan clicked-nya, supaya kartu ulangan
+                // identik nanti melapor dan diklik segar.
                 val fingerprint = payload.optString("fingerprint")
+                val key = accountId to fingerprint
+                approvedAutoApprove.remove(key)
+                clickedAutoApprove.remove(key)
                 val before = pendingAutoApprove.size
                 pendingAutoApprove.removeAll {
                     it.accountId == accountId &&

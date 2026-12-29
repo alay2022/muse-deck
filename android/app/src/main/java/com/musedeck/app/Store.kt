@@ -30,8 +30,9 @@ data class Account(
     /**
      * Auto-approve kartu persetujuan muse.ai. Nyala +
      * approve ALL secara bawaan (DWYOR); data lama tanpa
-     * field ini ikut nyala ALL, enabled=false tersimpan
-     * tetap mati (lihat AutoApprove.kt).
+     * field ini ikut nyala ALL, enabled=false lama tanpa
+     * penanda migrasi dimigrasi nyala sekali, opt-out
+     * berpenanda tetap mati (lihat AutoApprove.kt).
      */
     var autoApprove: AutoApproveConfig = AutoApproveConfig(),
     /** Folder pengelompok akun; null = tanpa folder. Hapus
@@ -85,7 +86,8 @@ class Store(context: Context) {
                         o.optBoolean("pinned", false),
                         // Auto-approve: field hilang (data
                         // lama) = bawaan baru nyala ALL;
-                        // boolean eksplisit selalu menang.
+                        // enabled=false lama tanpa penanda
+                        // migrasi dimigrasi nyala sekali.
                         autoApproveConfigFromStored(
                             enabled = o.storedBoolean(
                                 "autoApproveEnabled"
@@ -107,6 +109,9 @@ class Store(context: Context) {
                             ),
                             trustedChats = jsonStringList(
                                 o.optJSONArray("trustedChats")
+                            ),
+                            allDefaultMigrated = o.storedBoolean(
+                                "autoApproveAllDefaultMigrated"
                             )
                         ),
                         o.optString("folderId", "").ifBlank { null }
@@ -136,6 +141,10 @@ class Store(context: Context) {
                     .put("autoApproveAll", a.autoApprove.approveAll)
                     .put("autoApproveWarned", a.autoApprove.warned)
                     .put("autoApproveSmart", a.autoApprove.smart)
+                    .put(
+                        "autoApproveAllDefaultMigrated",
+                        a.autoApprove.allDefaultMigrated
+                    )
                     .put(
                         "trustedSites",
                         JSONArray(a.autoApprove.trustedSites)

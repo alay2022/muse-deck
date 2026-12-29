@@ -6,7 +6,8 @@
 //! other destructive actions, payment/checkout/order cards, and
 //! Always allow when nothing narrower is offered. No trust list
 //! is needed. The user can turn it off per account at any time
-//! (account sheet); an explicitly stored off stays off, and a
+//! (account sheet); an opt-out stored after the one-time
+//! ALL-default migration stays off, and a
 //! backup import still forces it off until the user turns it on
 //! again past the first-enable warning. The legacy trusted-only
 //! path (site/category/chat trust + smart tier, money and
@@ -59,6 +60,14 @@ pub const PENDING_CAP: usize = 20;
 pub const SUMMARY_CAP: usize = 4000;
 /// Click-log summary length kept on disk.
 pub const LOG_SUMMARY_CAP: usize = 600;
+/// Largest signal query accepted, checked before decoding. A
+/// full 4000-char summary percent-encodes to at most ~12 chars
+/// per character (a 4-byte UTF-8 char, each byte `%XX`), so
+/// 64 KiB provably fits every report the page script can send
+/// while still bounding a forged navigation. The old 4096 cap
+/// rejected exactly the long cards SUMMARY_CAP exists for.
+/// Android's bridge JSON cap is the same number.
+pub const SIGNAL_QUERY_CAP: usize = 65536;
 
 /// The fixed action categories a card can be classified into,
 /// derived from card text by `category_for`. Anything that does
@@ -252,10 +261,14 @@ pub const CHECKOUT_KEYWORDS: &[&str] = &[
 /// Per-account auto-approve settings, stored on the account.
 /// The default is ON in approve-ALL mode (owner decision,
 /// DWYOR): a fresh account, and a state file written before this
-/// feature, auto-approve every recognised card. An explicitly
-/// stored `enabled = false` is an opt-out and stays off; an
-/// explicitly stored `enabled = true` expands to ALL because a
-/// missing `approveAll` field also defaults to true.
+/// feature, auto-approve every recognised card. Accounts stored
+/// by a pre-ALL build carry `enabled = false` as that era's
+/// default — never an opt-in, never an opt-out — so the first
+/// load under this build migrates them ON once
+/// (`all_default_migrated`, see `sanitized`); an opt-out made
+/// after that migration is stored with the flag set and stays
+/// off. An explicitly stored `enabled = true` expands to ALL
+/// because a missing `approveAll` field also defaults to true.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AutoApproveConfig {
@@ -276,6 +289,16 @@ pub struct AutoApproveConfig {
     /// layer. (The default-on state never went through a manual
     /// enable, so this can be false while enabled.)
     pub warned: bool,
+    /// One-time ALL-default migration marker. Absent in state
+    /// written before the migration existed (field-level
+    /// `default` = false, overriding the container default):
+    /// the first `sanitized(false)` load then turns a stored
+    /// `enabled = false` ON in ALL mode and sets this, so only
+    /// an opt-out made after the migration stays off. Fresh
+    /// accounts and backup imports are born with it set (the
+    /// import is forced off and must never migrate ON).
+    #[serde(default)]
+    pub all_default_migrated: bool,
     pub trusted_sites: Vec<String>,
     pub trusted_categories: Vec<String>,
     pub trusted_chats: Vec<String>,
@@ -292,6 +315,7 @@ impl Default for AutoApproveConfig {
             approve_all: true,
             smart: false,
             warned: false,
+            all_default_migrated: true,
             trusted_sites: Vec::new(),
             trusted_categories: Vec::new(),
             trusted_chats: Vec::new(),
@@ -306,13 +330,30 @@ impl AutoApproveConfig {
     /// lists survive (inert until the user enables + warns), and
     /// `approve_all` returns to the mode default (true), inert
     /// while off, so a manual re-enable is ALL again.
+    ///
+    /// A plain load (`force_off = false`) also runs the one-time
+    /// ALL-default migration: a config stored before the marker
+    /// existed whose `enabled` is false was written by a build
+    /// where off was the default, so it turns ON in ALL mode —
+    /// the copy has always promised ALL by default. An account
+    /// already on keeps its stored mode (an explicit legacy
+    /// `approve_all = false` is not widened). Either way the
+    /// marker is set, so an opt-out from now on is stored with
+    /// it and never migrates back on. Backup import sets the
+    /// marker too: imported off is a decision for this machine,
+    /// not a pre-migration default.
     pub fn sanitized(mut self, force_off: bool) -> Self {
         if force_off {
             self.enabled = false;
             self.smart = false;
             self.warned = false;
             self.approve_all = true;
+        } else if !self.all_default_migrated && !self.enabled {
+            self.enabled = true;
+            self.approve_all = true;
+            self.smart = false;
         }
+        self.all_default_migrated = true;
         self.trusted_sites = sanitize_list(self.trusted_sites, sanitize_site);
         self.trusted_categories = sanitize_list(self.trusted_categories, |raw| {
             let value = raw.trim().to_ascii_lowercase();
@@ -1148,7 +1189,7 @@ pub fn parse_signal(url: &Url) -> Option<Signal> {
         return None;
     }
     let query = url.query()?;
-    if query.len() > 4096 {
+    if query.len() > SIGNAL_QUERY_CAP {
         return None;
     }
     let encoded = query.split('&').find_map(|pair| pair.strip_prefix("d="))?;
@@ -1213,7 +1254,7 @@ fn percent_decode(raw: &str) -> Option<String> {
 const PAGE_CORE: &str = r#"
   var ALLOW_ONCE = /^(allow once|approve once|izinkan sekali|setujui sekali)\b/;
   var ALLOW = /^(allow|approve|accept|izinkan|setujui|terima)\b/;
-  var ALLOW_ALWAYS = /^(always allow|always approve|selalu izinkan|selalu setujui)\b/;
+  var ALLOW_ALWAYS = /^(always allow|always approve|allow always|approve always|allow for all chats|selalu izinkan|selalu setujui|izinkan selalu)\b/;
   var ACTION_ALLOW = /^(send|post|publish|share|reply|comment|create|update|edit|add|invite|join|follow|connect|grant|authorize|read|search|check|view|list|fetch|find|open|download|delete|remove|pay|buy|checkout|confirm|proceed|yes|run|execute|upload|transfer|subscribe|order|book|schedule|kirim|posting|publikasikan|bagikan|balas|komentar|buat|ubah|tambah|undang|gabung|ikuti|hubungkan|baca|cari|cek|lihat|tampilkan|buka|unduh|periksa|hapus|bayar|beli|konfirmasi|lanjut|ya|jalankan|unggah|berlangganan|pesan)\b/;
   var NAV_ACTION = /^(view|read|open|check|see|show|buka|lihat|baca|cek|periksa|tampilkan)\b/;
   var DENY = /^(deny|reject|decline|cancel|not now|skip|dismiss|no|don't|do not|keep|tolak|batalkan|batal|lewati|nanti saja|tidak|jangan|pertahankan)\b/;
@@ -1292,14 +1333,13 @@ const PAGE_CORE: &str = r#"
 
   function fingerprint(text) {
     var h1 = 0x811c9dc5, h2 = 0x01000193;
-    // Mask only volatile numbers (clock times, long ids /
-    // timestamps). Short numbers are meaning: a combined card
-    // going from 3 items to 2, or a repeat card for order 124
-    // after order 123, must not share the clicked fingerprint
-    // and stall forever.
+    // Mask only clock times. Every other number is meaning,
+    // short or long: a combined card going from 3 items to 2,
+    // or a repeat card for order 123457 after order 123456,
+    // must not share the clicked fingerprint and stall forever.
     var s = text.toLowerCase()
       .replace(/[0-9]{1,2}:[0-9]{2}(:[0-9]{2})?/g, '#time')
-      .replace(/[0-9]{6,}/g, '#') + '|' + location.pathname;
+      + '|' + location.pathname;
     for (var i = 0; i < s.length; i++) {
       var c = s.charCodeAt(i);
       h1 = Math.imul(h1 ^ c, 0x01000193);
@@ -1348,8 +1388,11 @@ const PAGE_CORE: &str = r#"
   function allowRank(text) {
     if (!text || text.length > 40) return -1;
     if (ALLOW_ONCE.test(text)) return 0;
-    if (ALLOW.test(text)) return 1;
+    // Always-allow synonyms before plain Allow: "allow always"
+    // and "allow for all chats" start with the Allow word but
+    // are standing grants (rank 3), never the narrow rank 1.
     if (ALLOW_ALWAYS.test(text)) return 3;
+    if (ALLOW.test(text)) return 1;
     if (/^(details?|more|learn more|detail|selengkapnya)\b/.test(text)) {
       return -1;
     }
@@ -1603,7 +1646,13 @@ pub fn init_script(enabled_seed: bool, allow_loopback: bool) -> String {
   function scan(force) {{
     if (scanning) {{ scanQueued = true; return; }}
     if (!enabled()) {{
+      // Opted out (or never on): forget clicked/throttle state
+      // too, so a card that disappears while off and returns
+      // after a later opt-in is reported and clicked afresh
+      // instead of stalling on the pre-toggle fingerprint.
       present = {{}};
+      lastSentAt = {{}};
+      window.__museDeckAutoApproveClicked = {{}};
       return;
     }}
     if (document.readyState !== 'complete') return;
@@ -1720,10 +1769,21 @@ pub fn update_script(enabled: bool, allow_loopback: bool) -> String {
         ""
     };
     let value = if enabled { "1" } else { "0" };
+    // Turning off also forgets the page's clicked set (the
+    // native forget twin): a repeat card after a later opt-in
+    // must not stall on a fingerprint clicked before the
+    // toggle. Turning on never clears — a card still on screen
+    // keeps its one-click state.
+    let forget = if enabled {
+        ""
+    } else {
+        "window.__museDeckAutoApproveClicked = {}; "
+    };
     format!(
         "try {{ var h = location.hostname.toLowerCase(); \
          if (h === 'muse.ai' || h.endsWith('.muse.ai'){loopback_check}) {{ \
            localStorage.setItem('__museDeckAutoApprove', '{value}'); \
+           {forget}\
            if (window.__museDeckAutoApproveScan) window.__museDeckAutoApproveScan(); \
          }} }} catch (e) {{}}"
     )
@@ -1822,6 +1882,7 @@ mod tests {
             approve_all: false,
             smart: false,
             warned: true,
+            all_default_migrated: true,
             trusted_sites: vec!["example.com".to_string()],
             trusted_categories: vec!["download".to_string()],
             trusted_chats: vec!["/chat/abc".to_string()],
@@ -1868,14 +1929,44 @@ mod tests {
             Decision::Click(MatchedBy::All)
         );
         // Missing fields in old state: approveAll defaults true,
-        // a stored opt-out (enabled=false) stays off, a stored
-        // enabled=true expands to ALL, an explicit approveAll
-        // false is the only legacy switch.
+        // a stored enabled=true expands to ALL, an explicit
+        // approveAll false is the only legacy switch.
         let old_off: AutoApproveConfig =
             serde_json::from_str(r#"{"enabled":false,"warned":true}"#).unwrap();
         assert!(!old_off.enabled);
         assert!(old_off.approve_all);
-        assert_eq!(decide(&old_off, true, &card, "/chat/abc"), Decision::Ignore);
+        assert!(!old_off.all_default_migrated);
+        // One-time migration: that stored off predates the
+        // marker (off was that build's default, never an
+        // opt-out), so the load sanitize turns it ON in ALL
+        // mode and stamps the marker…
+        let migrated = old_off.sanitized(false);
+        assert!(migrated.enabled && migrated.approve_all);
+        assert!(migrated.all_default_migrated);
+        assert_eq!(
+            decide(&migrated, true, &card, "/chat/abc"),
+            Decision::Click(MatchedBy::All)
+        );
+        // …and an opt-out made after the migration (marker
+        // stored) stays off across loads, forever.
+        let opted_out: AutoApproveConfig = serde_json::from_str(
+            r#"{"enabled":false,"approveAll":true,"allDefaultMigrated":true}"#,
+        )
+        .unwrap();
+        let opted_out = opted_out.sanitized(false);
+        assert!(!opted_out.enabled && opted_out.all_default_migrated);
+        assert_eq!(
+            decide(&opted_out, true, &card, "/chat/abc"),
+            Decision::Ignore
+        );
+        // A pre-migration account already on in explicit legacy
+        // mode is not widened; it only gains the marker, so a
+        // later opt-out cannot migrate back on either.
+        let legacy_on: AutoApproveConfig =
+            serde_json::from_str(r#"{"enabled":true,"approveAll":false,"smart":true}"#).unwrap();
+        let legacy_on = legacy_on.sanitized(false);
+        assert!(legacy_on.enabled && !legacy_on.approve_all && legacy_on.smart);
+        assert!(legacy_on.all_default_migrated);
         let old_on: AutoApproveConfig =
             serde_json::from_str(r#"{"enabled":true,"warned":true}"#).unwrap();
         assert!(old_on.enabled && old_on.approve_all);
@@ -1944,8 +2035,12 @@ mod tests {
         let stored = serde_json::to_string(&opt_out).unwrap();
         assert!(stored.contains(r#""enabled":false"#), "{stored}");
         assert!(stored.contains(r#""approveAll":true"#), "{stored}");
+        // The migration marker round-trips with the opt-out, so
+        // the load sanitize never migrates it back on.
+        assert!(stored.contains(r#""allDefaultMigrated":true"#), "{stored}");
         let restored: AutoApproveConfig = serde_json::from_str(&stored).unwrap();
         assert!(!restored.enabled && restored.approve_all);
+        assert!(!restored.clone().sanitized(false).enabled);
         assert_eq!(decide(&restored, true, &pay, "/chat/x"), Decision::Ignore);
         // Restart persistence of the default: ON + ALL round-trips.
         let stored = serde_json::to_string(&AutoApproveConfig::default()).unwrap();
@@ -1984,6 +2079,10 @@ mod tests {
         let imported = crafted.sanitized(true);
         assert!(!imported.enabled && !imported.warned && !imported.smart);
         assert!(imported.approve_all);
+        // Imported off carries the migration marker: the next
+        // plain load must not migrate it ON.
+        assert!(imported.all_default_migrated);
+        assert!(!imported.clone().sanitized(false).enabled);
         assert_eq!(decide(&imported, true, &pay, "/chat/x"), Decision::Ignore);
         // Legacy Always-allow-only card still gates (rank 3).
         let mut always = card("Allow Muse to open example.com? Always allow Deny");
@@ -2374,6 +2473,7 @@ mod tests {
             approve_all: false,
             smart: true,
             warned: true,
+            all_default_migrated: false,
             trusted_sites: vec![
                 "example.com".to_string(),
                 "EXAMPLE.com".to_string(),
@@ -2488,6 +2588,30 @@ mod tests {
             Some(Signal::Card(card)) => assert!(card.summary.contains("C++"), "{}", card.summary),
             other => panic!("expected card, got {other:?}"),
         }
+        // A full-length summary must survive the transport: the
+        // page slices 4000 chars, and percent-encoding a
+        // non-ASCII summary blows far past the old 4096 query
+        // cap (4000 x "%C3%A9" alone is 24000 chars), which
+        // silently dropped exactly the long cards. The raised
+        // cap fits it and still bounds a forged navigation.
+        let long_summary = "%C3%A9".repeat(SUMMARY_CAP);
+        let long = Url::parse(&format!(
+            "https://muse.ai/__muse-deck-approve/card?d=%7B%22fingerprint%22%3A%22abc123%22%2C%22site%22%3A%22%22%2C%22rank%22%3A1%2C%22summary%22%3A%22{long_summary}%22%7D"
+        ))
+        .unwrap();
+        assert!(long.query().unwrap().len() > 4096);
+        match parse_signal(&long) {
+            Some(Signal::Card(card)) => {
+                assert_eq!(card.summary.chars().count(), SUMMARY_CAP)
+            }
+            other => panic!("expected long card, got {other:?}"),
+        }
+        let forged = Url::parse(&format!(
+            "https://muse.ai/__muse-deck-approve/card?d={}",
+            "a".repeat(SIGNAL_QUERY_CAP + 1)
+        ))
+        .unwrap();
+        assert_eq!(parse_signal(&forged), None);
     }
 
     #[test]
@@ -2503,6 +2627,27 @@ mod tests {
         let update = update_script(true, false);
         assert!(update.contains("__museDeckAutoApprove', '1'"));
         assert!(!update.contains("127.0.0.1"));
+        // Turning on never clears the clicked set; turning off
+        // forgets it (native forget twin), and a scan that finds
+        // the feature off forgets clicked/throttle too, so a
+        // repeat card after Gone/sleep/toggle re-reports.
+        assert!(!update.contains("__museDeckAutoApproveClicked = {}"));
+        let update_off = update_script(false, false);
+        assert!(update_off.contains("__museDeckAutoApprove', '0'"));
+        assert!(update_off.contains("__museDeckAutoApproveClicked = {}"));
+        assert!(init.contains("window.__museDeckAutoApproveClicked = {};"));
+        assert!(init.contains("delete window.__museDeckAutoApproveClicked[fp]"));
+        // Always-allow synonyms are standing grants, and long
+        // numbers are fingerprint meaning (never masked).
+        for synonym in [
+            "allow always",
+            "approve always",
+            "izinkan selalu",
+            "allow for all chats",
+        ] {
+            assert!(init.contains(synonym), "missing synonym {synonym}");
+        }
+        assert!(!init.contains("[0-9]{6,}"), "long numbers must not mask");
         let click = click_script(
             "abc123",
             "Allow Muse to open example.com?",

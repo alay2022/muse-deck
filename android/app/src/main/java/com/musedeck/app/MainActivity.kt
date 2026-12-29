@@ -437,8 +437,12 @@ class MainActivity : AppCompatActivity() {
     // sudah di-auto-klik sesi ini (sekali per kartu), klik yang
     // disetujui Kotlin dan menunggu konfirmasi halaman, log klik.
     private val pendingAutoApprove = mutableListOf<PendingApprovalCard>()
+    // (account, content-key) -> waktu klik; kedaluwarsa
+    // AUTO_APPROVE_CLICKED_TTL_MS supaya kartu identik yang
+    // dibuat ulang tidak dobel-klik dan item identik
+    // berikutnya akhirnya bisa diklik.
     private val clickedAutoApprove =
-        mutableSetOf<Pair<String, String>>()
+        mutableMapOf<Pair<String, String>, Long>()
     private class ApprovedAutoApproveClick(
         val card: PendingApprovalCard,
         val matchedBy: AutoApproveMatchedBy,
@@ -547,7 +551,7 @@ class MainActivity : AppCompatActivity() {
     private var agentProbeCursor: Int = 0
     private var tourMode: TourMode = TourMode.FIRST_RUN
     private var pendingWhatsNew: Boolean = false
-    // Papan pengumuman v0.5.3: paksa tampil tiap aplikasi dibuka,
+    // Papan pengumuman v0.5.4: paksa tampil tiap aplikasi dibuka,
     // tanpa penanda "sudah dilihat" — tutup hanya untuk sesi ini,
     // tombol ✨ di header Chat membukanya lagi (AnnouncementBoard.kt).
     private var announcementDialog: AlertDialog? = null
@@ -1721,7 +1725,7 @@ class MainActivity : AppCompatActivity() {
             pendingRoomDmPeer = null
             openRoomFromNotification(slug, dmPeer)
         }
-        // Papan pengumuman v0.5.3 dipaksa tampil tiap launch.
+        // Papan pengumuman v0.5.4 dipaksa tampil tiap launch.
         // Tour pertama (pengguna baru) jalan dulu supaya papan
         // dibaca dalam bahasa pilihan dan tidak menumpuk tour;
         // tour "Yang baru" sekali-tampil menunggu di belakang
@@ -2123,15 +2127,6 @@ class MainActivity : AppCompatActivity() {
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         closePopup()
-        for (pending in pendingBlobDownloads.values) {
-            try {
-                synchronized(pending) { pending.out.close() }
-            } catch (e: Exception) {
-                // Sudah tertutup; file temp dibuang di bawah.
-            }
-            pending.tempFile.delete()
-        }
-        pendingBlobDownloads.clear()
         val retain = ::store.isInitialized &&
             retainSessionOnDestroy(
                 store.keepAliveEnabled,
@@ -2140,6 +2135,23 @@ class MainActivity : AppCompatActivity() {
                 mainUiStarted,
                 webViews.isNotEmpty()
             )
+        // Keep-alive retain: a claimed blob download is still
+        // streaming/saving under the retained owner — deleting
+        // its temp here would kill a download the user already
+        // started. Only unclaimed staging (never claimed by a
+        // listener, expires on its own) is dropped.
+        val doomedBlobs = pendingBlobDownloads.entries
+            .filter { !retain || !it.value.claimed }
+        for ((id, pending) in doomedBlobs) {
+            pendingBlobDownloads.remove(id, pending)
+            try {
+                synchronized(pending) { pending.out.close() }
+            } catch (e: Exception) {
+                // Sudah tertutup; file temp dibuang di bawah.
+            }
+            pending.tempFile.delete()
+        }
+        if (!retain) pendingBlobDownloads.clear()
         if (retain) {
             // Keep-alive: activity mati (mis. di-swipe dari
             // Recents) tapi foreground service menjaga proses.
@@ -2214,6 +2226,19 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                 }
+                // Radar too: waiting-approval status must not
+                // false-expire in the background just because
+                // the foreground probe stopped. Same gates:
+                // awake accounts, route not blocked.
+                if (!routeTrafficBlocked()) {
+                    for (account in accounts) {
+                        if (!account.sleeping) {
+                            webViews[account.id]?.let { web ->
+                                probeAgentStatus(web, account.id)
+                            }
+                        }
+                    }
+                }
             }
             mainHandler.postDelayed(this, KEEPALIVE_SCAN_MS)
         }
@@ -2283,7 +2308,7 @@ class MainActivity : AppCompatActivity() {
         autoApproveLog = owner.autoApproveLog.toMutableList()
         activityLog = owner.activityLog
         // 3. Koleksi hidup owner saat adopsi.
-        clickedAutoApprove.addAll(owner.clickedAutoApprove)
+        clickedAutoApprove.putAll(owner.clickedAutoApprove)
         pendingAutoApprove.addAll(owner.pendingAutoApprove)
         approvedAutoApprove.putAll(owner.approvedAutoApprove)
         pendingBlobDownloads.putAll(owner.pendingBlobDownloads)
@@ -2383,6 +2408,13 @@ class MainActivity : AppCompatActivity() {
      * yang di latar kembali mem-pause WebView-nya.
      */
     private fun handleKeepAliveStopRequested() {
+        // Bump generasi auto-approve di semua halaman akun:
+        // script klik antrean sebelum Stop harus menolak.
+        for (web in webViews.values) {
+            web.evaluateJavascript(
+                autoApproveBumpGenerationScript(), null
+            )
+        }
         syncKeepAliveSwitch()
         if (isDestroyed) {
             if (retainedSession?.owner === this) {
@@ -3226,14 +3258,14 @@ class MainActivity : AppCompatActivity() {
                 "Downloads & folder — your downloaded files"
             )
         ) { showTab(DeckTab.FILES) })
-        // Tombol kecil papan pengumuman v0.5.3: papan dipaksa
+        // Tombol kecil papan pengumuman v0.5.4: papan dipaksa
         // tampil tiap launch, tombol ini membukanya lagi sesudah
         // ditutup (tutup hanya untuk sesi ini).
         header.addView(navButton(
             "✨",
             s(
-                "Yang baru di v0.5.3 — buka papan pengumuman",
-                "What's new in v0.5.3 — open the announcement board"
+                "Yang baru di v0.5.4 — buka papan pengumuman",
+                "What's new in v0.5.4 — open the announcement board"
             )
         ) { showAnnouncementBoard() })
         content.addView(header)
@@ -17341,6 +17373,17 @@ class MainActivity : AppCompatActivity() {
                 updateBellBadge()
                 if (currentTab == DeckTab.ACCOUNTS) refreshHub()
             }
+            // Pending lama kedaluwarsa di jam monitor juga,
+            // bukan hanya saat kartu baru melapor.
+            val pendingCutoff = System.currentTimeMillis() -
+                30L * 60L * 1000L
+            if (pendingAutoApprove.removeAll {
+                    it.firstSeenMs < pendingCutoff
+                }
+            ) {
+                updateBellBadge()
+                if (currentTab == DeckTab.ACCOUNTS) refreshHub()
+            }
             if (activityResumed && !vpnState.blocked) {
                 val awake = accounts.filter {
                     !it.sleeping && webViews[it.id] != null
@@ -17997,23 +18040,52 @@ class MainActivity : AppCompatActivity() {
                     (function() {
                       var el = document.elementFromPoint($cssX, $cssY);
                       if (!el) return;
-                      var a = el.closest ? el.closest('a[href]') : null;
-                      if (!a) {
-                        var card = el.closest
-                          ? el.closest('button,[role=button],li,article')
-                          : null;
-                        if (card) a = card.querySelector('a[href]');
+                      function mediaUrl(node) {
+                        if (!node || !node.querySelector) return '';
+                        var m = node.querySelector(
+                          'img[src],video[src],video source[src]');
+                        return m ? (m.currentSrc || m.src || '') : '';
                       }
+                      var url = '';
+                      var name = '';
+                      var a = el.closest ? el.closest('a[href]') : null;
                       if (a && a.href) {
+                        url = a.href;
+                        name = a.download || '';
+                      }
+                      if (!url && (el.tagName === 'IMG' ||
+                          el.tagName === 'VIDEO')) {
+                        url = el.currentSrc || el.src || '';
+                      }
+                      if (!url) {
+                        var card = el.closest
+                          ? el.closest(
+                              'button,[role=button],li,article')
+                          : null;
+                        if (card) {
+                          var inner = card.querySelector('a[href]');
+                          if (inner && inner.href) {
+                            url = inner.href;
+                            name = inner.download || '';
+                          } else {
+                            url = mediaUrl(card);
+                          }
+                        }
+                      }
+                      if (url) {
                         try {
-                          MuseDeckDownload.menu(
-                            a.href, a.download || '');
+                          MuseDeckDownload.menu(url, name);
                         } catch (e) {}
                       }
                     })();
                     """.trimIndent(), null
                 )
-                return@setOnLongClickListener true
+                // Never swallow the long-press: the probe is
+                // async, and plain text under the finger must
+                // still get its selection handles. When the
+                // probe does find a file, the menu dialog
+                // takes focus over any selection started.
+                return@setOnLongClickListener false
             }
             val isMedia = hit.type == WebView.HitTestResult.IMAGE_TYPE ||
                 hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
@@ -18069,7 +18141,7 @@ class MainActivity : AppCompatActivity() {
         if (named == null && !isDownloadableFileUrl(url)) {
             return false
         }
-        if (vpnState.blocked) {
+        if (routeTrafficBlocked()) {
             toast(s(
                 "✗ Download ditahan (fail-closed): VPN belum " +
                     "terbukti tersambung.",
@@ -18133,7 +18205,7 @@ class MainActivity : AppCompatActivity() {
             url.startsWith("data:") ->
                 startDataDownload(url, suggested, extMime, share)
             url.startsWith("http://") || url.startsWith("https://") -> {
-                if (vpnState.blocked) {
+                if (routeTrafficBlocked()) {
                     val label = downloadDisplayLabel(suggested, null)
                     toast(s(
                         "✗ $label ditahan dan belum tersimpan: VPN " +
@@ -18253,9 +18325,13 @@ class MainActivity : AppCompatActivity() {
         web.setDownloadListener(DeckDownloadListener(accountId))
         // Blob downloads: bytes staged at click time by the owning
         // frame, saved only when the download listener claims them.
-        web.addJavascriptInterface(
-            BlobDownloadBridge(accountId), "MuseDeckDownload"
-        )
+        // Never in the auth popup: an identity-provider page must
+        // not reach the download bridge (stage/menu/name) at all.
+        if (!isPopup) {
+            web.addJavascriptInterface(
+                BlobDownloadBridge(accountId), "MuseDeckDownload"
+            )
+        }
         if (!isPopup) {
             // Auto-approve: bridge terikat akun WebView ini;
             // popup login tidak pernah mendapatkannya. Script
@@ -18265,8 +18341,10 @@ class MainActivity : AppCompatActivity() {
             )
             installAutoApproveScript(web, accountId)
         }
-        installDownloadNameCapture(web)
-        installMediaLongPress(web, accountId)
+        if (!isPopup) {
+            installDownloadNameCapture(web)
+            installMediaLongPress(web, accountId)
+        }
         applyIsolation(web)
     }
 
@@ -18386,7 +18464,17 @@ class MainActivity : AppCompatActivity() {
         // wajib reload halaman stale walau pemanggil tidak minta,
         // kalau tidak panggilan tetap blocked sampai reload manual.
         val unblockedFlip = wasAllowed == false && allowed
-        if ((reload || unblockedFlip) && !vpnState.blocked) {
+        // Allowed->blocked flip (full-block toggle while the
+        // route stays up): the latch eval only reaches the main
+        // frame, so a Space subframe keeps its old wrapper
+        // until reload. Reload stale pages so the blocked
+        // script installs everywhere; while the route itself
+        // is blocked the pages stay frozen and the native mic
+        // gate (handleMediaPermissionRequest) covers capture.
+        val blockedFlip = wasAllowed == true && !allowed
+        if ((reload || unblockedFlip || blockedFlip) &&
+            !routeTrafficBlocked()
+        ) {
             for (web in stale) if (web.url != null) web.reload()
         }
     }
@@ -18456,13 +18544,13 @@ class MainActivity : AppCompatActivity() {
             s("Lokasi GPS: diblokir", "GPS location: blocked"),
             if (settings.blockVoiceCall) {
                 s(
-                    "Panggilan suara: diblokir penuh (ketuk untuk nyalakan TCP-only)",
-                    "Voice call: fully blocked (tap to enable TCP-only)"
+                    "Panggilan suara: diblokir penuh, mikrofon mati (ketuk untuk nyalakan)",
+                    "Voice call: fully blocked, microphone off (tap to enable)"
                 )
             } else {
                 s(
-                    "Panggilan suara: TCP-only, UDP diblokir (ketuk untuk blokir penuh)",
-                    "Voice call: TCP-only, UDP blocked (tap to fully block)"
+                    "Panggilan suara: nyala, media lewat tunnel (ketuk untuk blokir penuh)",
+                    "Voice call: on, media rides the tunnel (tap to fully block)"
                 )
             },
             s(
@@ -18482,9 +18570,10 @@ class MainActivity : AppCompatActivity() {
                     "aplikasi (tab Setelan, lalu Bahasa). Timezone tersimpan di akun " +
                     "Muse diubah di settings akun. Mikrofon/kamera hanya " +
                     "setelah dialog izin per akun. Dikte dan panggilan " +
-                    "suara nyala: media panggilan hanya TCP dan UDP " +
-                    "diblokir supaya tidak bocor di luar jalur lewat UDP; " +
-                    "media TCP bisa keluar lewat tunnel atau langsung " +
+                    "suara nyala: di Android media panggilan (termasuk UDP) " +
+                    "lewat tunnel VPN penuh, jadi tidak bocor di luar jalur; " +
+                    "tanpa VPN media keluar langsung dan IP aslimu terlihat. " +
+                    "Media bisa keluar lewat tunnel atau langsung " +
                     "tergantung rute, dan server media melihat IP asal " +
                     "media itu — DWYOR. Panggilan hanya saat VPN " +
                     "terbukti tersambung atau mode tanpa VPN eksplisit, " +
@@ -18495,8 +18584,9 @@ class MainActivity : AppCompatActivity() {
                     "Muse account is changed in account settings. " +
                     "Microphone/camera only after the per-account permission " +
                     "dialog. Dictation and voice call are on: call media " +
-                    "is TCP-only and UDP is blocked so it cannot leak " +
-                    "around the route over UDP; the TCP media may exit " +
+                    "rides the full VPN tunnel on Android (UDP included), " +
+                    "so it cannot leak around the route; with no VPN it " +
+                    "exits direct and your real IP is visible. Media may exit " +
                     "through the tunnel or direct depending on the " +
                     "route, and the media server sees the IP it exits " +
                     "from — DWYOR. Calls only run while the VPN is " +
@@ -18536,13 +18626,13 @@ class MainActivity : AppCompatActivity() {
                     toast(
                         if (nowBlocked) {
                             s(
-                                "Panggilan suara diblokir penuh. Dikte tetap bisa.",
-                                "Voice call fully blocked. Dictation still works."
+                                "Panggilan suara diblokir penuh; mikrofon (termasuk dikte) mati.",
+                                "Voice call fully blocked; the microphone (dictation included) is off."
                             )
                         } else {
                             s(
-                                "Panggilan suara nyala TCP-only, UDP diblokir.",
-                                "Voice call on, TCP-only, UDP blocked."
+                                "Panggilan suara nyala; media lewat tunnel saat VPN nyala.",
+                                "Voice call on; media rides the tunnel while the VPN is on."
                             )
                         }
                     )
@@ -18864,8 +18954,8 @@ class MainActivity : AppCompatActivity() {
                             "Voice call: blocked (measured in the WebView)"
                         )
                         RtcProbeMode.TCP_ONLY -> s(
-                            "Panggilan suara: TCP-only, tanpa kandidat UDP (terukur di WebView)",
-                            "Voice call: TCP-only, no UDP candidates (measured in the WebView)"
+                            "Panggilan suara: tanpa kandidat UDP terukur di WebView",
+                            "Voice call: no UDP candidates measured in the WebView"
                         )
                         RtcProbeMode.UDP_LEAK -> s(
                             "⚠ Panggilan suara: kandidat UDP bocor di WebView!",
@@ -18873,8 +18963,8 @@ class MainActivity : AppCompatActivity() {
                         )
                         null -> if (currentVoiceAllowed()) {
                             s(
-                                "Panggilan suara: TCP-only, UDP diblokir",
-                                "Voice call: TCP-only, UDP blocked"
+                                "Panggilan suara: nyala, media lewat tunnel saat VPN nyala",
+                                "Voice call: on, media rides the tunnel while the VPN is on"
                             )
                         } else {
                             s(
@@ -19244,7 +19334,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Papan pengumuman v0.5.3: dipaksa tampil tiap aplikasi
+     * Papan pengumuman v0.5.4: dipaksa tampil tiap aplikasi
      * dibuka, tanpa penanda "sudah dilihat" tersimpan. Menutup
      * (tombol Tutup / Back / ketuk luar) hanya menyembunyikan
      * untuk sesi ini; launch berikutnya tampil lagi, dan tombol
@@ -19267,19 +19357,8 @@ class MainActivity : AppCompatActivity() {
         container.addView(
             label(
                 s(
-                    "Penting: auto-approve sekarang NYALA " +
-                        "secara bawaan dan approve ALL tanpa " +
-                        "pengecualian (DWYOR) — baca bagian " +
-                        "Koneksi & persetujuan di bawah, dan " +
-                        "matikan dari menu akun bila tidak mau. " +
-                        "Semua dari v0.5.0 tetap ada di bawah ini.",
-                    "Important: auto-approve is now ON by " +
-                        "default and approves ALL with no " +
-                        "exceptions (DWYOR) — read the Connection " +
-                        "& approvals section below, and turn it " +
-                        "off from the account menu if you do not " +
-                        "want it. Everything from v0.5.0 is " +
-                        "still below."
+                    "Unduhan (file apa pun, termasuk .zip), halaman Space, dan panggilan suara sudah beres; keep-alive dan ekspor/impor sesi terenkripsi itu baru; dan panduan tidak lagi menutupi yang ditunjuknya. Semua dari v0.5.3 tetap ada di bawah ini — termasuk auto-approve ALL secara bawaan (DWYOR).",
+                    "Downloads (any file, .zip included), Space pages and voice calls are fixed; keep-alive and encrypted session export/import are new; and the tour no longer covers what it points at. Everything from v0.5.3 is still below — including auto-approve ALL by default (DWYOR)."
                 ),
                 15f, color = inkSecondary
             )
@@ -19319,11 +19398,11 @@ class MainActivity : AppCompatActivity() {
             label(
                 s(
                     "Papan ini tampil tiap kamu membuka Muse Deck " +
-                        "v0.5.3. Menutupnya hanya menyembunyikan " +
+                        "v0.5.4. Menutupnya hanya menyembunyikan " +
                         "untuk sekarang — buka lagi kapan saja " +
                         "lewat tombol ✨ di atas tab Chat.",
                     "This board shows every time you open Muse " +
-                        "Deck v0.5.3. Closing it only hides it " +
+                        "Deck v0.5.4. Closing it only hides it " +
                         "for now — reopen it any time with the " +
                         "✨ button above the Chat tab."
                 ),
@@ -19333,8 +19412,8 @@ class MainActivity : AppCompatActivity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle(
                 s(
-                    "Selamat datang di Muse Deck v0.5.3",
-                    "Welcome to Muse Deck v0.5.3"
+                    "Selamat datang di Muse Deck v0.5.4",
+                    "Welcome to Muse Deck v0.5.4"
                 )
             )
             .setView(ScrollView(this).apply { addView(container) })
@@ -19607,24 +19686,26 @@ class MainActivity : AppCompatActivity() {
         ),
         TourStep(
             s(
-                "Panggilan suara, hanya TCP",
-                "Voice call, TCP-only"
+                "Panggilan suara lewat tunnel",
+                "Voice call through the tunnel"
             ),
             s(
                 "Dikte dan panggilan suara bisa dipakai saat VPN " +
-                    "nyala: media panggilan hanya TCP dan UDP " +
-                    "diblokir supaya tidak bocor di luar jalur " +
-                    "lewat UDP, peredam gema tetap nyala. Media " +
-                    "TCP bisa keluar lewat tunnel atau langsung " +
+                    "nyala: di Android media panggilan (termasuk UDP) " +
+                    "lewat tunnel VPN penuh supaya tidak bocor di " +
+                    "luar jalur, peredam gema tetap nyala. Tanpa VPN " +
+                    "media keluar langsung dan IP aslimu terlihat. Media " +
+                    "bisa keluar lewat tunnel atau langsung " +
                     "tergantung rute dan server media melihat IP " +
                     "asalnya — DWYOR. Blokir penuh ada di tab " +
                     "Privasi, lalu Privasi / isolasi. Panggilan " +
                     "putus saat rute berubah.",
                 "Dictation and voice call work with the VPN on: " +
-                    "call media is TCP-only and UDP is blocked " +
-                    "so it cannot leak around the route over " +
-                    "UDP, and echo cancellation stays on. The " +
-                    "TCP media may exit through the tunnel or " +
+                    "call media rides the full VPN tunnel on Android " +
+                    "(UDP included) so it cannot leak around the " +
+                    "route, and echo cancellation stays on. With " +
+                    "no VPN it exits direct and your real IP is " +
+                    "visible. Media may exit through the tunnel or " +
                     "direct depending on the route and the " +
                     "media server sees that IP — DWYOR. The " +
                     "full-block toggle is in the Privacy tab, " +
@@ -19932,22 +20013,24 @@ class MainActivity : AppCompatActivity() {
             )
         ),
         TourStep(
-            s("9. Panggilan suara, hanya TCP", "9. Voice call, TCP-only"),
+            s("9. Panggilan suara lewat tunnel", "9. Voice call through the tunnel"),
             s(
                 "Dikte dan panggilan suara bisa dipakai saat VPN " +
-                    "nyala: media panggilan hanya TCP dan UDP " +
-                    "diblokir supaya tidak bocor di luar jalur " +
-                    "lewat UDP, peredam gema tetap nyala. Media " +
-                    "TCP bisa keluar lewat tunnel atau langsung " +
+                    "nyala: di Android media panggilan (termasuk UDP) " +
+                    "lewat tunnel VPN penuh supaya tidak bocor di " +
+                    "luar jalur, peredam gema tetap nyala. Tanpa VPN " +
+                    "media keluar langsung dan IP aslimu terlihat. Media " +
+                    "bisa keluar lewat tunnel atau langsung " +
                     "tergantung rute dan server media melihat IP " +
                     "asalnya — DWYOR. Blokir penuh ada di tab " +
                     "Privasi, lalu Privasi / isolasi. Panggilan " +
                     "putus saat rute berubah.",
                 "Dictation and voice call work with the VPN on: " +
-                    "call media is TCP-only and UDP is blocked " +
-                    "so it cannot leak around the route over " +
-                    "UDP, and echo cancellation stays on. The " +
-                    "TCP media may exit through the tunnel or " +
+                    "call media rides the full VPN tunnel on Android " +
+                    "(UDP included) so it cannot leak around the " +
+                    "route, and echo cancellation stays on. With " +
+                    "no VPN it exits direct and your real IP is " +
+                    "visible. Media may exit through the tunnel or " +
                     "direct depending on the route and the " +
                     "media server sees that IP — DWYOR. The " +
                     "full-block toggle is in the Privacy tab, " +
@@ -21006,6 +21089,18 @@ class MainActivity : AppCompatActivity() {
             request.deny()
             return
         }
+        // Native capture gate, checked before any stored
+        // Always-allow is consulted: the isolation latch only
+        // reaches the main frame, so a Space subframe must find
+        // the microphone itself denied while the voice lane is
+        // full-blocked or the route is not proven. Camera
+        // follows the route (record now, upload after unblock).
+        if (routeTrafficBlocked() ||
+            (MediaKind.AUDIO in kinds && !currentVoiceAllowed())
+        ) {
+            request.deny()
+            return
+        }
         // WebView lama tanpa document-start script: wrapper
         // TCP-only/AEC tidak terpasang sebelum script halaman,
         // jadi mikrofon ditolak fail-closed daripada panggilan
@@ -21046,6 +21141,15 @@ class MainActivity : AppCompatActivity() {
         val pending = pendingMedia ?: return
         while (pending.index < pending.kinds.size) {
             val kind = pending.kinds[pending.index]
+            // Re-check the native gate per kind: a block/route
+            // flip landing while the dialog was up must not let
+            // a stored Always-allow grant through.
+            if (routeTrafficBlocked() ||
+                (kind == MediaKind.AUDIO && !currentVoiceAllowed())
+            ) {
+                pending.index++
+                continue
+            }
             val stored = store.mediaDecision(pending.accountId, pending.host, kind)
             when (mediaAction(pending.host, stored)) {
                 MediaAction.GRANT_STORED -> {
@@ -21110,17 +21214,21 @@ class MainActivity : AppCompatActivity() {
                     "$kindLower (mis. voice input). Pilihan selalu/blokir " +
                     "tersimpan untuk akun ini dan bisa dicabut di tab Privasi, lalu Privasi / isolasi. " +
                     "Dikte dan panggilan suara memakai mikrofon; media " +
-                    "panggilan hanya TCP dan UDP diblokir supaya tidak " +
-                    "bocor lewat UDP di luar jalur, lokasi tetap " +
-                    "diblokir. Server media melihat IP asal media TCP " +
+                    "panggilan di Android lewat tunnel VPN penuh " +
+                    "(termasuk UDP) supaya tidak bocor di luar jalur, " +
+                    "lokasi tetap diblokir. Tanpa VPN media keluar " +
+                    "langsung dan IP aslimu terlihat. Server media " +
+                    "melihat IP asal media " +
                     "itu (tunnel atau langsung, tergantung rute) — DWYOR.",
                 "Account \"$accountName\" — ${pending.host} is asking for " +
                     "$kindLower access (e.g. dictation or voice call). Always/block " +
                     "choices are saved for this account and can be revoked " +
-                    "in Settings, then Privacy. Call media is TCP-only " +
-                    "and UDP is blocked so it cannot leak over UDP " +
-                    "around the route; location stays blocked. The " +
-                    "media server sees the IP the TCP media exits from " +
+                    "in Settings, then Privacy. On Android call media " +
+                    "rides the full VPN tunnel (UDP included) so it " +
+                    "cannot leak around the route; with no VPN it " +
+                    "exits direct and your real IP is visible. " +
+                    "Location stays blocked. The media server sees " +
+                    "the IP the media exits from " +
                     "(tunnel or direct, depending on the route) — DWYOR."
             ),
             choices = listOf(
@@ -21156,8 +21264,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val grantedKinds = pending.approved.filter { kind ->
-            hasRuntimePermission(kind) ||
-                runtimeGrants[runtimePermissionFor(kind)] == true
+            // Last-moment recheck before the actual grant.
+            !routeTrafficBlocked() &&
+                (kind != MediaKind.AUDIO || currentVoiceAllowed()) &&
+                (hasRuntimePermission(kind) ||
+                    runtimeGrants[runtimePermissionFor(kind)] == true)
         }.toSet()
         val resources = grantedResources(
             pending.request.resources.toList(), grantedKinds
@@ -21307,21 +21418,11 @@ class MainActivity : AppCompatActivity() {
             // Bound silent staging per account: a hostile page
             // calling this bridge directly can only fill a few
             // expiring temp files, never the download folder, and
-            // cannot starve another account's staging.
-            synchronized(blobClaimLock) {
-                val mine = pendingBlobDownloads.values.filter {
-                    it.staged && !it.claimed &&
-                        it.accountId == accountId
-                }
-                // Aggregate byte cap too: 4 x 1 GiB declarations
-                // must not fill the disk from a hostile page.
-                val stagedBytes = mine.sumOf {
-                    maxOf(it.expectedSize, it.totalBytes)
-                }
-                if (mine.size >= 4 ||
-                    stagedBytes + size > 256L * 1024 * 1024
-                ) return false
-            }
+            // cannot starve another account's staging. The byte
+            // aggregate matches the download cap itself, so one
+            // legitimate file up to the cap always stages; older
+            // unclaimed staging is evicted to make room instead
+            // of blocking it (see admission below).
             val temp = File(
                 cacheDir,
                 "blob-download-$id-${System.nanoTime()}.part"
@@ -21340,14 +21441,44 @@ class MainActivity : AppCompatActivity() {
                 return false
             }
             val rejected = synchronized(blobClaimLock) {
-                val mine = pendingBlobDownloads.values.filter {
-                    it.staged && !it.claimed &&
-                        it.accountId == accountId
+                // Evict oldest unclaimed staging until this file
+                // fits the count + aggregate caps. Claimed
+                // downloads are never evicted; unclaimed bytes
+                // were never promised a save.
+                val mine = pendingBlobDownloads.entries
+                    .filter {
+                        it.value.staged && !it.value.claimed &&
+                            it.value.accountId == accountId
+                    }
+                    .sortedBy { it.value.createdAt }
+                    .toMutableList()
+                var stagedBytes = mine.sumOf {
+                    maxOf(it.value.expectedSize, it.value.totalBytes)
+                }
+                while (mine.isNotEmpty() &&
+                    (mine.size >= 4 ||
+                        stagedBytes + size > MAX_DOWNLOAD_BYTES)
+                ) {
+                    val evicted = mine.removeAt(0)
+                    stagedBytes -= maxOf(
+                        evicted.value.expectedSize,
+                        evicted.value.totalBytes
+                    )
+                    if (pendingBlobDownloads.remove(
+                            evicted.key, evicted.value
+                        )
+                    ) {
+                        try {
+                            synchronized(evicted.value) {
+                                evicted.value.closed = true
+                                evicted.value.out.close()
+                            }
+                        } catch (e: Exception) {}
+                        evicted.value.tempFile.delete()
+                    }
                 }
                 mine.size >= 4 ||
-                    mine.sumOf {
-                        maxOf(it.expectedSize, it.totalBytes)
-                    } + size > 256L * 1024 * 1024 ||
+                    stagedBytes + size > MAX_DOWNLOAD_BYTES ||
                     pendingBlobDownloads.putIfAbsent(id, pending) != null
             }
             if (rejected) {
@@ -21383,13 +21514,9 @@ class MainActivity : AppCompatActivity() {
          *  same Save/Share menu as a long-pressed anchor. */
         @JavascriptInterface
         fun menu(url: String, fileName: String) {
-            // Rate-limit: a page calling this bridge directly
-            // must not stack dialogs.
-            val nowMs = System.currentTimeMillis()
-            if (nowMs - lastDownloadMenuMs < 2000) return
-            lastDownloadMenuMs = nowMs
             if (isFinishing || isDestroyed) return
-            if (url.length > 4096) return
+            if (url.length > 4096 || fileName.length > 255) return
+            if (fileName.any { it.isISOControl() }) return
             if (!url.startsWith("blob:") && !url.startsWith("data:") &&
                 !url.startsWith("http://") && !url.startsWith("https://")
             ) return
@@ -21398,11 +21525,22 @@ class MainActivity : AppCompatActivity() {
             if (!url.startsWith("blob:") && !url.startsWith("data:") &&
                 fileName.isBlank() && !isDownloadableFileUrl(url)
             ) return
+            // Rate-limit AFTER validation: junk calls must not
+            // burn the window a real long-press needs, and a
+            // page calling this directly must not stack dialogs.
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastDownloadMenuMs < 2000) return
+            lastDownloadMenuMs = nowMs
             if (fileName.isNotBlank() && fileName.length <= 255) {
                 pendingDownloadNames[url] = fileName
             }
             runOnUiThread { mediaSaveDialog(accountId, url) }
         }
+
+        // name() flood guard, per bridge (account): a page
+        // calling it in a loop must not churn the name map.
+        private var nameWindowStartMs = 0L
+        private var nameWindowCount = 0
 
         @JavascriptInterface
         fun name(url: String, fileName: String) {
@@ -21415,14 +21553,25 @@ class MainActivity : AppCompatActivity() {
             ) {
                 return
             }
+            // Only a meaningful name is worth remembering: a
+            // generic/control-laden one must not override the
+            // header name later.
+            val meaningful = meaningfulDownloadName(fileName)
+                ?: return
+            val nowMs = System.currentTimeMillis()
+            synchronized(this) {
+                if (nowMs - nameWindowStartMs > 10_000) {
+                    nameWindowStartMs = nowMs
+                    nameWindowCount = 0
+                }
+                if (++nameWindowCount > 30) return
+            }
             if (pendingDownloadNames.size > 64) {
                 pendingDownloadNames.keys.firstOrNull()?.let {
                     pendingDownloadNames.remove(it)
                 }
             }
-            if (fileName.isNotBlank()) {
-                pendingDownloadNames[url] = fileName
-            }
+            pendingDownloadNames[url] = meaningful
         }
 
         @JavascriptInterface
@@ -21623,16 +21772,17 @@ class MainActivity : AppCompatActivity() {
                 ))
                 return
             }
-            val suggested = pendingDownloadNames.remove(url)
-                ?: contentDispositionFileName(contentDisposition)
-                ?: URLUtil.guessFileName(url, contentDisposition, mimetype)
+            val suggested = preferredDownloadName(
+                pendingDownloadNames.remove(url),
+                contentDispositionFileName(contentDisposition)
+            ) ?: URLUtil.guessFileName(url, contentDisposition, mimetype)
             when {
                 url.startsWith("blob:") ->
                     startBlobDownload(accountId, url, suggested, mimetype)
                 url.startsWith("data:") ->
                     startDataDownload(url, suggested, mimetype)
                 url.startsWith("http://") || url.startsWith("https://") -> {
-                    if (vpnState.blocked) {
+                    if (routeTrafficBlocked()) {
                         // Fail-closed: no traffic while the route is
                         // unproven, downloads included.
                         val label = downloadDisplayLabel(
@@ -22223,7 +22373,7 @@ class MainActivity : AppCompatActivity() {
         // set clicked lama.
         pendingAutoApprove.removeAll { it.accountId == accountId }
         approvedAutoApprove.keys.removeAll { it.first == accountId }
-        clickedAutoApprove.removeAll { it.first == accountId }
+        clickedAutoApprove.keys.removeAll { it.first == accountId }
         updateBellBadge()
     }
 
@@ -22231,6 +22381,18 @@ class MainActivity : AppCompatActivity() {
         webViews[account.id]?.evaluateJavascript(
             autoApproveUpdateScript(account.autoApprove.enabled), null
         )
+    }
+
+    private fun autoApproveClickedFresh(
+        accountId: String, fingerprint: String
+    ): Boolean {
+        val key = accountId to autoApproveContentKey(fingerprint)
+        val at = clickedAutoApprove[key] ?: return false
+        if (System.currentTimeMillis() - at <
+            AUTO_APPROVE_CLICKED_TTL_MS
+        ) return true
+        clickedAutoApprove.remove(key)
+        return false
     }
 
     private fun evalAutoApproveClick(card: PendingApprovalCard) {
@@ -22264,7 +22426,8 @@ class MainActivity : AppCompatActivity() {
                 readOnlyGuard = !approveAll && card.category in setOf(
                     "open-site", "download", "connector-read"
                 ),
-                approveAll = approveAll
+                approveAll = approveAll,
+                generation = card.generation
             ),
             null
         )
@@ -22299,7 +22462,7 @@ class MainActivity : AppCompatActivity() {
         }
         for ((card, matchedBy) in toClick) {
             val key = card.accountId to card.fingerprint
-            if (key in clickedAutoApprove) continue
+            if (autoApproveClickedFresh(card.accountId, card.fingerprint)) continue
             // Klik approved yang masih terbang (konfirmasi belum
             // balik) tidak dieval dua kali; yang kedaluwarsa
             // tanpa konfirmasi dibuang dan kartunya diputuskan
@@ -22357,11 +22520,15 @@ class MainActivity : AppCompatActivity() {
                     fingerprint = payload.optString("fingerprint"),
                     site = payload.optString("site"),
                     summary = payload.optString("summary"),
-                    rank = payload.optInt("rank", 3)
+                    rank = payload.optInt("rank", 3),
+                    generation = payload.optLong("generation", 0)
                 ).sanitized() ?: return
                 val key = accountId to report.fingerprint
-                if (key in clickedAutoApprove) {
-                    return // sekali klik per kartu selagi tampil
+                if (autoApproveClickedFresh(
+                        accountId, report.fingerprint
+                    )
+                ) {
+                    return // sekali klik per konten kartu sampai kedaluwarsa
                 }
                 // Entri approved yang konfirmasinya tidak pernah
                 // tiba kedaluwarsa: buang supaya kartu diputuskan
@@ -22386,7 +22553,8 @@ class MainActivity : AppCompatActivity() {
                     checkout = report.isCheckout(),
                     destructive = isDestructiveText(report.summary),
                     rank = report.rank,
-                    firstSeenMs = System.currentTimeMillis()
+                    firstSeenMs = System.currentTimeMillis(),
+                    generation = report.generation
                 )
                 when (val decision = autoApproveDecide(
                     account.autoApprove, gatesOpen = true, report, chat
@@ -22420,10 +22588,22 @@ class MainActivity : AppCompatActivity() {
                                     .firstSeenMs
                             pendingAutoApprove[existingIndex] =
                                 card.copy(firstSeenMs = firstSeen)
-                        } else if (pendingAutoApprove.count {
+                        } else {
+                            // Cap berputar: kartu terbaru
+                            // mengusir pending tertua akun ini,
+                            // bukan dibuang di belakang kartu basi.
+                            val mine = pendingAutoApprove.filter {
                                 it.accountId == accountId
-                            } < AUTO_APPROVE_PENDING_CAP
-                        ) {
+                            }
+                            if (mine.size >=
+                                AUTO_APPROVE_PENDING_CAP
+                            ) {
+                                pendingAutoApprove.remove(
+                                    mine.minByOrNull {
+                                        it.firstSeenMs
+                                    }
+                                )
+                            }
                             pendingAutoApprove.add(card)
                             val watching =
                                 accountId == activeAccountId &&
@@ -22451,7 +22631,10 @@ class MainActivity : AppCompatActivity() {
                         it.expiresMs > System.currentTimeMillis()
                     }
                     ?: return // konfirmasi palsu/basi: tidak dicatat
-                clickedAutoApprove.add(key)
+                clickedAutoApprove[
+                    accountId to
+                        autoApproveContentKey(fingerprint)
+                ] = System.currentTimeMillis()
                 pushAutoApproveLog(
                     autoApproveLog,
                     AutoApproveLogEntry(
@@ -22479,7 +22662,9 @@ class MainActivity : AppCompatActivity() {
                 val fingerprint = payload.optString("fingerprint")
                 val key = accountId to fingerprint
                 approvedAutoApprove.remove(key)
-                clickedAutoApprove.remove(key)
+                // Clicked dipertahankan sampai kedaluwarsa:
+                // kartu identik yang dibuat ulang di jendela itu
+                // adalah re-render, bukan persetujuan baru.
                 val before = pendingAutoApprove.size
                 pendingAutoApprove.removeAll {
                     it.accountId == accountId &&
@@ -25026,9 +25211,47 @@ class MainActivity : AppCompatActivity() {
         val generation = ++sessionWorkGeneration
         val queries = liveCookieQueries(fresh.id)
         io.execute {
+            val live = liveSessionCookies(queries)
+            if (live.isEmpty()) {
+                // Stored-only is a possibly stale key: the live
+                // jar is signed out (or this account is not the
+                // active one on a device without per-account
+                // profiles). Refuse honestly instead of writing
+                // a file that may not sign anyone in.
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed &&
+                        generation == sessionWorkGeneration
+                    ) {
+                        errorDialog(
+                            s(
+                                "Belum ada sesi aktif untuk diekspor",
+                                "No live session to export yet"
+                            ),
+                            s(
+                                "Cookie hidup akun ini kosong — " +
+                                    "kemungkinan belum masuk, atau " +
+                                    "akun ini bukan akun aktif di " +
+                                    "perangkat tanpa profil terpisah. " +
+                                    "Cookie tersimpan saja bisa basi, " +
+                                    "jadi tidak diekspor. Masuk dulu " +
+                                    "di akun ini, lalu coba lagi.",
+                                "This account's live cookies are " +
+                                    "empty — it is probably signed " +
+                                    "out, or not the active account " +
+                                    "on a device without separate " +
+                                    "profiles. Stored cookies alone " +
+                                    "may be stale, so they are not " +
+                                    "exported. Sign in on this " +
+                                    "account first, then try again."
+                            )
+                        )
+                    }
+                }
+                return@execute
+            }
             val cookies = try {
                 mergeSessionCookies(
-                    liveSessionCookies(queries),
+                    live,
                     store.loadAccountCookies(fresh.id)
                 )
             } catch (e: SessionTransferException) {
@@ -25357,6 +25580,16 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread { sessionGateFailed(accountId) }
                 return@execute
             }
+            // Was there a pre-existing non-empty file at the
+            // picked URI? A failure must not delete the user's
+            // own file; only a file we created (new/empty) is
+            // ours to clean up.
+            val preExistingBytes = try {
+                contentResolver.openFileDescriptor(uri, "r")
+                    ?.use { it.statSize } ?: -1L
+            } catch (e: Exception) {
+                -1L
+            }
             try {
                 val stream = contentResolver.openOutputStream(uri, "wt")
                     ?: error("output stream unavailable")
@@ -25377,9 +25610,14 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             } catch (e: Exception) {
-                // Tulis gagal: hapus file parsial bila bisa,
-                // jangan tinggalkan file sesi setengah jadi.
-                val deleted = deletePickedSessionFile(uri)
+                // Tulis gagal: hapus file parsial hanya bila
+                // file itu baru/kosong sebelum kita menulis.
+                // File lama pengguna tidak pernah dihapus.
+                val deleted = if (preExistingBytes <= 0L) {
+                    deletePickedSessionFile(uri)
+                } else {
+                    false
+                }
                 AppLog.log("session_export_failed")
                 runOnUiThread {
                     errorDialog(
@@ -25392,6 +25630,8 @@ class MainActivity : AppCompatActivity() {
                                 "pilihanmu." +
                                 if (deleted) {
                                     " File parsialnya sudah dihapus."
+                                } else if (preExistingBytes > 0L) {
+                                    " File lama di lokasi itu tidak dihapus, tapi mungkin sudah tertimpa sebagian."
                                 } else {
                                     ""
                                 } +
@@ -25400,6 +25640,8 @@ class MainActivity : AppCompatActivity() {
                                 "the location you picked." +
                                 if (deleted) {
                                     " The partial file was deleted."
+                                } else if (preExistingBytes > 0L) {
+                                    " The pre-existing file there was not deleted, but may have been partly overwritten."
                                 } else {
                                     ""
                                 } +
@@ -25826,6 +26068,27 @@ class MainActivity : AppCompatActivity() {
      * usaha; CookieManager tidak memberi hasil per cookie,
      * kegagalan = pengecualian).
      */
+    /**
+     * setCookie with its result verified: the async callback
+     * reports whether the jar accepted the cookie. A silent
+     * rejection (bad domain/path shape) must fail the import
+     * into rollback, not claim success over a half-set jar.
+     * Called off the UI thread; bounded wait.
+     */
+    private fun setCookieVerified(
+        manager: CookieManager, url: String, value: String
+    ): Boolean {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var accepted = false
+        manager.setCookie(url, value) { ok ->
+            accepted = ok == true
+            latch.countDown()
+        }
+        return latch.await(
+            5, java.util.concurrent.TimeUnit.SECONDS
+        ) && accepted
+    }
+
     private fun applySessionImport(
         account: Account,
         payload: SessionPayload,
@@ -25866,16 +26129,31 @@ class MainActivity : AppCompatActivity() {
             // cookie tersimpan tidak pernah berubah setengah.
             if (injected) {
                 try {
+                    // Recheck immediately before touching the
+                    // jar: sleep/delete landing since entry
+                    // must stop the inject, not race it.
+                    if (sessionAccountGate(account.id) == null) {
+                        runOnUiThread {
+                            sessionGateFailed(account.id)
+                        }
+                        return@execute
+                    }
                     clearAbsentJarCookies(
                         account.id, payload.cookies,
                         previousStored, previousJar
                     )
                     val manager = cookieManagerFor(account.id)
                     for (cookie in payload.cookies) {
-                        manager.setCookie(
-                            "https://${cookie.domain}",
-                            cookieHeaderValue(cookie)
-                        )
+                        if (!setCookieVerified(
+                                manager,
+                                "https://${cookie.domain}",
+                                cookieHeaderValue(cookie)
+                            )
+                        ) {
+                            throw IllegalStateException(
+                                "cookie rejected"
+                            )
+                        }
                     }
                     manager.flush()
                 } catch (e: Exception) {
@@ -25908,6 +26186,17 @@ class MainActivity : AppCompatActivity() {
                     }
                     return@execute
                 }
+            }
+            // Recheck immediately before the vault commit too.
+            if (sessionAccountGate(account.id) == null) {
+                if (injected) {
+                    rollbackJarCookies(
+                        account.id, payload.cookies,
+                        previousStored, previousJar
+                    )
+                }
+                runOnUiThread { sessionGateFailed(account.id) }
+                return@execute
             }
             try {
                 store.saveAccountCookies(account.id, payload.cookies)
@@ -26007,7 +26296,16 @@ class MainActivity : AppCompatActivity() {
             }
             // Snapshot jar dulu (atribut perkiraan), cookie
             // tersimpan terakhir supaya atribut aslinya menang.
+            // Snapshot yang nama+domain+path-nya ada di cookie
+            // tersimpan dilewati: atribut tersimpan yang nyata
+            // tidak boleh ditimpa perkiraan snapshot.
+            val storedKeys = previousStored.map {
+                Triple(it.name, it.domain, it.path)
+            }.toSet()
             for (cookie in previousJar) {
+                if (Triple(cookie.name, cookie.domain, cookie.path)
+                    in storedKeys
+                ) continue
                 manager.setCookie(
                     "https://${cookie.domain}",
                     cookieHeaderValue(cookie)
@@ -26026,13 +26324,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Kedaluwarsakan cookie jar muse.ai/www/api akun ini yang
-     * tidak ada di file impor: identitas tersimpan lama yang
-     * persis (nama+domain+path tidak di file), dan nama jar
-     * hidup yang sama sekali tidak di file (domain/path
-     * aslinya tidak diketahui dari CookieManager, jadi semua
-     * varian host muse.ai/www/api + path / dan /chat
-     * dikedaluwarsakan, bentuk domain dan host-only).
+     * Kedaluwarsakan semua varian cookie jar lama akun ini
+     * sebelum suntik impor (lihat isi fungsi).
      */
     private fun clearAbsentJarCookies(
         accountId: String,
@@ -26041,27 +26334,33 @@ class MainActivity : AppCompatActivity() {
         previousJar: List<ImportedCookie>
     ) {
         val manager = cookieManagerFor(accountId)
-        val importedKeys = imported.map {
-            Triple(it.name, it.domain, it.path)
-        }.toSet()
-        val importedNames = imported.map { it.name }.toSet()
+        // Every variant of every previous name is expired
+        // before the import injects: stored identities exactly
+        // (name+domain+path+hostOnly), plus — because
+        // CookieManager never reveals a live cookie's real
+        // domain/path/hostOnly — all host x path x hostOnly
+        // spellings for names seen live or stored. Clearing a
+        // variant the file re-adds is safe: inject runs after.
+        // The old shape (absent names only, paths / and /chat)
+        // left a same-name old cookie on another path/domain
+        // variant alive to mix with the imported session.
         for (old in previousStored) {
-            if (Triple(old.name, old.domain, old.path) !in
-                importedKeys
-            ) {
-                manager.setCookie(
-                    "https://${old.domain}",
-                    expiredCookieHeaderValue(old)
-                )
-            }
+            manager.setCookie(
+                "https://${old.domain}",
+                expiredCookieHeaderValue(old)
+            )
         }
-        val absentNames = previousJar.map { it.name }
-            .filter { it !in importedNames }.distinct()
+        val names = (previousJar.map { it.name } +
+            previousStored.map { it.name }).distinct()
         val hosts = listOf("muse.ai", "www.muse.ai", "api.muse.ai")
-        for (name in absentNames) {
+        for (name in names) {
+            val paths = (listOf("/", "/chat") +
+                previousStored.filter { it.name == name }
+                    .map { it.path } +
+                imported.filter { it.name == name }
+                    .map { it.path }).distinct()
             for (host in hosts) {
-                for (path in listOf("/", "/chat")) {
-                    // Bentuk host-only pada host itu.
+                for (path in paths) {
                     manager.setCookie(
                         "https://$host",
                         expiredCookieHeaderValue(
@@ -26071,7 +26370,6 @@ class MainActivity : AppCompatActivity() {
                             )
                         )
                     )
-                    // Bentuk cookie domain .muse.ai.
                     manager.setCookie(
                         "https://$host",
                         expiredCookieHeaderValue(
@@ -26203,7 +26501,7 @@ class MainActivity : AppCompatActivity() {
             // Download HTTP yang sedang jalan tidak boleh lanjut
             // direct sesudah VPN putus/menyambung (fail-closed);
             // file parsial dibuang pemanggil.
-            if (abortIfBlocked && vpnState.blocked) {
+            if (abortIfBlocked && routeTrafficBlocked()) {
                 throw IllegalStateException(
                     s(
                         "VPN belum terbukti tersambung (fail-closed)",
@@ -26428,7 +26726,7 @@ class MainActivity : AppCompatActivity() {
         var currentUrl = url
         var redirects = 0
         while (true) {
-            if (vpnState.blocked) {
+            if (routeTrafficBlocked()) {
                 throw IllegalStateException(
                     s(
                         "VPN belum terbukti tersambung (fail-closed)",
@@ -26491,7 +26789,10 @@ class MainActivity : AppCompatActivity() {
                 )
                 val headerMime = connection.contentType ?: mime
                 return saveDownloadStream(
-                    headerName ?: suggested, headerMime,
+                    // A generic header name must not override
+                    // the meaningful name the page chose.
+                    preferredDownloadName(suggested, headerName),
+                    headerMime,
                     totalBytes = connection.contentLengthLong,
                     abortIfBlocked = true
                 ) { connection.inputStream }

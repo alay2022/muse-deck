@@ -42,6 +42,9 @@ interface Account {
    *  "stuck" is derived and labelled as a guess in the UI). */
   agentStatus?: unknown;
   agent_status?: unknown;
+  /** Waiting-approval stopped being re-proven: bulk sleep
+   *  skips it like a live wait. */
+  waitingExpired?: boolean;
   /** Unix seconds when the current agent status began. */
   statusSince?: number | null;
   /** Usage from the account's own Muse Usage screen; null
@@ -2276,7 +2279,8 @@ function idleTargets(snap: Snapshot): Account[] {
   return snap.accounts.filter((account) => {
     if (account.sleeping || account.id === snap.activeAccountId) return false;
     const kind = agentStatusFor(snap, account)?.kind;
-    return kind !== "working" && kind !== "waiting-approval" && kind !== "stuck";
+    return !account.waitingExpired && kind !== "working" &&
+      kind !== "waiting-approval" && kind !== "stuck";
   });
 }
 
@@ -2327,7 +2331,8 @@ async function bulkSetSleeping(sleeping: boolean) {
     // approval (room standby): that kills its turn silently.
     const busy = targets.filter((account) => {
       const kind = agentStatusFor(snapshot!, account)?.kind;
-      return kind === "working" || kind === "waiting-approval" ||
+      return account.waitingExpired === true ||
+        kind === "working" || kind === "waiting-approval" ||
         kind === "stuck";
     });
     if (busy.length > 0) {

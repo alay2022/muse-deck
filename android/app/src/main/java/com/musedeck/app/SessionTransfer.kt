@@ -464,7 +464,7 @@ private fun checkedAccountName(accountName: String) {
         }
         codePoints++
     }
-    if (accountName.isEmpty() ||
+    if (accountName.isBlank() ||
         codePoints > MAX_ACCOUNT_NAME_LENGTH
     ) {
         throw invalidFile()
@@ -545,11 +545,11 @@ private fun checkedSessionCookies(
     cookies: List<ImportedCookie>
 ): List<ImportedCookie> {
     if (cookies.size > MAX_SESSION_COOKIES) throw invalidFile()
-    val seen = mutableSetOf<Triple<String, String, String>>()
+    val seen = mutableSetOf<List<Any>>()
     return cookies.map { cookie ->
         val checked = checkedSessionCookie(cookie)
         if (!seen.add(
-                Triple(checked.name, checked.domain, checked.path)
+                sessionCookieKey(checked)
             )
         ) {
             throw invalidFile()
@@ -918,7 +918,7 @@ private fun decodeBase64Strict(text: String): ByteArray {
 fun liveSessionCookies(
     queries: List<Pair<String, String?>>
 ): List<ImportedCookie> {
-    val byKey = LinkedHashMap<Triple<String, String, String>,
+    val byKey = LinkedHashMap<List<Any>,
         ImportedCookie>()
     for ((host, header) in queries) {
         if (header.isNullOrBlank()) continue
@@ -948,13 +948,28 @@ fun liveSessionCookies(
                 continue
             }
             byKey.putIfAbsent(
-                Triple(cookie.name, cookie.domain, cookie.path),
+                sessionCookieKey(cookie),
                 cookie
             )
         }
     }
     return byKey.values.toList()
 }
+
+/**
+ * Jar identity: name+domain+path+effective hostOnly. A
+ * host-only cookie and a domain cookie with the same
+ * name/domain/path coexist in a real jar (desktop
+ * dedupe_key parity); deduping without hostOnly silently
+ * dropped one of them.
+ */
+internal fun sessionCookieKey(
+    cookie: ImportedCookie
+): List<Any> = listOf(
+    cookie.name, cookie.domain, cookie.path,
+    cookie.hostOnly
+        ?: cookie.name.lowercase().startsWith("__host-")
+)
 
 /**
  * Gabungan untuk ekspor. Cookie TERSIMPAN didahulukan untuk
@@ -979,7 +994,7 @@ fun mergeSessionCookies(
     stored: List<ImportedCookie>,
     nowUnixSeconds: Long = System.currentTimeMillis() / 1000
 ): List<ImportedCookie> {
-    val merged = LinkedHashMap<Triple<String, String, String>,
+    val merged = LinkedHashMap<List<Any>,
         ImportedCookie>()
     for (cookie in stored) {
         if (cookie.expiresUnix != null &&
@@ -993,7 +1008,7 @@ fun mergeSessionCookies(
             continue
         }
         merged.putIfAbsent(
-            Triple(checked.name, checked.domain, checked.path),
+            sessionCookieKey(checked),
             checked
         )
     }
@@ -1013,7 +1028,7 @@ fun mergeSessionCookies(
     // Kunci tersimpan yang nilainya sudah diperbarui cookie
     // hidup, supaya cookie hidup host lain dengan nilai
     // berbeda tidak menimpa hasil yang sudah cocok.
-    val updatedKeys = mutableSetOf<Triple<String, String, String>>()
+    val updatedKeys = mutableSetOf<List<Any>>()
     val unmatched = mutableListOf<ImportedCookie>()
     val consumed = mutableSetOf<Int>()
     // Cocok persis nama+domain+path dulu, baru domain-ish,
@@ -1022,7 +1037,7 @@ fun mergeSessionCookies(
         for ((index, cookie) in checkedLive.withIndex()) {
             if (index in consumed) continue
             val exactKey =
-                Triple(cookie.name, cookie.domain, cookie.path)
+                sessionCookieKey(cookie)
             val targetKey = if (pass == 0) {
                 exactKey.takeIf { merged.containsKey(it) }
             } else {
@@ -1062,14 +1077,14 @@ fun mergeSessionCookies(
     // Cookie hidup (yang cocok + yang baru) tidak pernah
     // dipotong: jumlahnya <= batas di atas. Cookie tersimpan
     // yang tidak cocok hanya mengisi slot yang tersisa.
-    val result = LinkedHashMap<Triple<String, String, String>,
+    val result = LinkedHashMap<List<Any>,
         ImportedCookie>()
     for ((key, cookie) in merged) {
         if (key in updatedKeys) result[key] = cookie
     }
     for (cookie in unmatched) {
         result.putIfAbsent(
-            Triple(cookie.name, cookie.domain, cookie.path), cookie
+            sessionCookieKey(cookie), cookie
         )
     }
     for ((key, cookie) in merged) {

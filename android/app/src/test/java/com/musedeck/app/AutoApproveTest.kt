@@ -599,7 +599,7 @@ class AutoApproveTest {
         assertTrue(init.contains("hatch-inline-approval-card"))
         assertTrue(init.contains("ACTION_ALLOW"))
         assertTrue(
-            click.contains("__museDeckAutoApproveClicked[target] = true")
+            click.contains("markClicked(window.__museDeckAutoApproveClicked, target")
         )
         for (keyword in AUTO_APPROVE_CHECKOUT_KEYWORDS) {
             assertTrue("page script missing $keyword", init.contains(keyword))

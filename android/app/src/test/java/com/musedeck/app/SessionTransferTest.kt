@@ -765,4 +765,17 @@ class SessionTransferTest {
         assertEquals("super-secret-value", payload.cookies[0].value)
         assertEquals(1_900_000_000L, payload.cookies[0].expiresUnix)
     }
+
+    @Test
+    fun hostOnlyVariantsAreDistinctCookies() {
+        val hostOnly = ImportedCookie(
+            "session", "a", "muse.ai", "/", hostOnly = true
+        )
+        val domain = ImportedCookie(
+            "session", "b", "muse.ai", "/", hostOnly = false
+        )
+        assertTrue(sessionCookieKey(hostOnly) != sessionCookieKey(domain))
+        // Blank account name sanitizes to the desktop fallback.
+        assertEquals("Account", sanitizeSessionAccountName("   "))
+    }
 }

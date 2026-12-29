@@ -195,4 +195,27 @@ class DownloadFilesTest {
         assertTrue(failEn.contains("network failed"))
         assertTrue(failEn.contains("not saved"))
     }
+
+    @Test
+    fun namingParityDescriptiveAndGeneric() {
+        // file2026/image1 are meaningful (desktop parity).
+        assertEquals("file2026.pdf", meaningfulDownloadName("file2026.pdf"))
+        assertEquals("image1.png", meaningfulDownloadName("image1.png"))
+        // Long descriptive names are not opaque hashes.
+        assertEquals(
+            "QuarterlyWarehouseInventoryReportFinalVersion.pdf",
+            meaningfulDownloadName(
+                "QuarterlyWarehouseInventoryReportFinalVersion.pdf"
+            )
+        )
+        // Generic header must not override meaningful attr.
+        assertEquals(
+            "laporan-akhir.pdf",
+            preferredDownloadName("laporan-akhir.pdf", "download.pdf")
+        )
+        assertEquals(
+            "laporan-akhir.pdf",
+            preferredDownloadName("download.pdf", "laporan-akhir.pdf")
+        )
+    }
 }

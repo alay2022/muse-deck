@@ -325,9 +325,12 @@ struct AppState {
     /// Auto-approve cards waiting in the decision inbox (memory
     /// only; still-visible cards re-report after a restart).
     auto_approve_pending: Mutex<Vec<autoapprove::PendingCard>>,
-    /// (account, fingerprint) pairs already auto-clicked this
-    /// session: one click per card, even if it stays on screen.
-    auto_approve_clicked: Mutex<std::collections::HashSet<(String, String)>>,
+    /// (account, content-key) -> when it was auto-clicked:
+    /// one click per card content until the entry expires, so
+    /// a recreated identical card is not double-clicked and
+    /// the next identical item is eventually clickable.
+    auto_approve_clicked:
+        Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,
     /// Clicks Rust approved and is waiting for the page to
     /// confirm; only a confirmed click enters the log. Entries
     /// expire so a stale confirmation cannot log a phantom.
@@ -439,6 +442,10 @@ struct AccountSnapshot {
     /// derivation (working, no page change > 10 min), so the
     /// shell labels the radar as an estimate.
     agent_status: radar::AgentStatus,
+    /// Waiting-approval status stopped being re-proven
+    /// (expired): bulk sleep must skip it like a live wait,
+    /// the card may still be on screen.
+    waiting_expired: bool,
     // Usage (weekly_used_pct / additional_millions) rides the
     // flattened Account: persisted there, so sleep/restart keep it.
     /// Unix seconds when the current agent status began; null
@@ -822,10 +829,13 @@ fn refresh_auto_approve(app: &AppHandle, account_id: &str) {
     }
 }
 
-/// Drive the auto-approve scan from native code while the main
-/// window is hidden to tray / minimized (see `monitor_loop`).
-/// Only awake, opted-in accounts are poked, and only while the
-/// gates could open — a locked or fail-closed app stays quiet.
+/// Drive the auto-approve scan from native code (see
+/// `monitor_loop`): every awake, opted-in account whose page
+/// timers may be throttled — non-active accounts are hidden
+/// webviews even while the window is visible, and the active
+/// account joins them while the window is hidden/minimized.
+/// Only while the gates could open — a locked or fail-closed
+/// app stays quiet.
 fn poke_auto_approve_keep_alive(app: &AppHandle) {
     let Some(window) = app.get_window("main") else {
         return;
@@ -838,16 +848,26 @@ fn poke_auto_approve_keep_alive(app: &AppHandle) {
     let state = app.state::<AppState>();
     let locked = *state.locked.lock().unwrap();
     let traffic_allowed = state.machine.lock().unwrap().traffic_allowed();
-    if !keep_alive_poke_due(visible, minimized, locked, traffic_allowed) {
+    if locked || !traffic_allowed {
         return;
     }
     let targets: Vec<String> = {
         let store = state.store.lock().unwrap();
+        let active = store.state.active_account_id.as_deref();
         keep_alive_targets(
             store
                 .state
                 .accounts
                 .iter()
+                .filter(|a| {
+                    keep_alive_poke_due(
+                        visible,
+                        minimized,
+                        locked,
+                        traffic_allowed,
+                        Some(a.id.as_str()) == active,
+                    )
+                })
                 .map(|a| (a.id.as_str(), a.sleeping, a.auto_approve.enabled)),
         )
         .into_iter()
@@ -861,10 +881,10 @@ fn poke_auto_approve_keep_alive(app: &AppHandle) {
     }
 }
 
-/// Drive the radar scan from native code while hidden/minimized,
-/// for every awake account regardless of its auto-approve flag.
-/// Same gates as the auto-approve poke: locked or fail-closed
-/// stays quiet, visible means page timers are authoritative.
+/// Drive the radar scan from native code for every awake
+/// account whose timers may be throttled (non-active hidden
+/// webviews included), regardless of its auto-approve flag.
+/// Same gates as the auto-approve poke.
 fn poke_radar_keep_alive(app: &AppHandle) {
     let Some(window) = app.get_window("main") else {
         return;
@@ -874,16 +894,26 @@ fn poke_radar_keep_alive(app: &AppHandle) {
     let state = app.state::<AppState>();
     let locked = *state.locked.lock().unwrap();
     let traffic_allowed = state.machine.lock().unwrap().traffic_allowed();
-    if !keep_alive_poke_due(visible, minimized, locked, traffic_allowed) {
+    if locked || !traffic_allowed {
         return;
     }
     let targets: Vec<String> = {
         let store = state.store.lock().unwrap();
+        let active = store.state.active_account_id.as_deref();
         store
             .state
             .accounts
             .iter()
-            .filter(|a| !a.sleeping)
+            .filter(|a| {
+                !a.sleeping
+                    && keep_alive_poke_due(
+                        visible,
+                        minimized,
+                        locked,
+                        traffic_allowed,
+                        Some(a.id.as_str()) == active,
+                    )
+            })
             .map(|a| a.id.clone())
             .collect()
     };
@@ -915,7 +945,7 @@ fn forget_auto_approve(app: &AppHandle, account_id: &str) {
         .auto_approve_clicked
         .lock()
         .unwrap()
-        .retain(|(id, _)| id != account_id);
+        .retain(|(id, _), _| id != account_id);
 }
 
 fn clear_auto_approve_state(app: &AppHandle) {
@@ -929,6 +959,30 @@ fn clear_auto_approve_state(app: &AppHandle) {
 /// page. The caller has already recorded the approved click;
 /// the page confirms back over the signal channel and only then
 /// does the click enter the log.
+/// Is this card content inside its clicked-expiry window?
+/// Expired entries are dropped so the next identical item
+/// decides afresh.
+fn auto_approve_clicked_fresh(
+    app: &AppHandle,
+    account_id: &str,
+    fingerprint: &str,
+) -> bool {
+    let state = app.state::<AppState>();
+    let mut clicked = state.auto_approve_clicked.lock().unwrap();
+    let key = (
+        account_id.to_string(),
+        autoapprove::content_key(fingerprint).to_string(),
+    );
+    match clicked.get(&key) {
+        Some(at) if at.elapsed() < autoapprove::CLICKED_TTL => true,
+        Some(_) => {
+            clicked.remove(&key);
+            false
+        }
+        None => false,
+    }
+}
+
 fn eval_auto_approve_click(app: &AppHandle, card: &autoapprove::PendingCard) {
     // Re-check gates + opt-out at the last moment, not just at
     // decision time: a lock, sleep, route block, or toggle-off
@@ -974,6 +1028,7 @@ fn eval_auto_approve_click(app: &AppHandle, card: &autoapprove::PendingCard) {
                     Some("open-site") | Some("download") | Some("connector-read")
                 ),
             approve_all,
+            card.generation,
         ));
     } else {
         // No page to click in: same refusal cleanup as above.
@@ -1013,6 +1068,7 @@ fn reevaluate_pending_auto_approve(app: &AppHandle, account_id: &str) {
                 site: card.site.clone(),
                 summary: card.summary.clone(),
                 rank: card.rank,
+                generation: card.generation,
             };
             match autoapprove::decide(&config, true, &report, &card.chat) {
                 autoapprove::Decision::Click(matched_by) => {
@@ -1025,7 +1081,7 @@ fn reevaluate_pending_auto_approve(app: &AppHandle, account_id: &str) {
     }
     for (card, matched_by) in to_click {
         let key = (card.account_id.clone(), card.fingerprint.clone());
-        if state.auto_approve_clicked.lock().unwrap().contains(&key) {
+        if auto_approve_clicked_fresh(app, &card.account_id, &card.fingerprint) {
             continue;
         }
         // An approved click already in flight (confirmation not
@@ -1066,8 +1122,8 @@ fn handle_auto_approve_signal(app: &AppHandle, account_id: &str, signal: autoapp
                 return;
             }
             let key = (account_id.to_string(), report.fingerprint.clone());
-            if state.auto_approve_clicked.lock().unwrap().contains(&key) {
-                return; // one click per card while it stays present
+            if auto_approve_clicked_fresh(app, account_id, &report.fingerprint) {
+                return; // one click per card content until expiry
             }
             // An approved entry whose confirmation never arrived
             // expires: drop it so the card is decided afresh
@@ -1111,6 +1167,7 @@ fn handle_auto_approve_signal(app: &AppHandle, account_id: &str, signal: autoapp
                 destructive: autoapprove::is_destructive_text(&report.summary),
                 rank: report.rank,
                 first_seen: now_secs(),
+                generation: report.generation,
             };
             match autoapprove::decide(&config, true, &report, &chat) {
                 autoapprove::Decision::Click(matched_by) => {
@@ -1146,13 +1203,25 @@ fn handle_auto_approve_signal(app: &AppHandle, account_id: &str, signal: autoapp
                         existing.summary = card.summary;
                         existing.checkout = card.checkout;
                     } else {
-                        let mine = pending
+                        // Cap rotates: the newest card evicts
+                        // this account's oldest pending one
+                        // instead of being dropped behind stale
+                        // cards until they expire.
+                        let mine: Vec<usize> = pending
                             .iter()
-                            .filter(|p| p.account_id == account_id)
-                            .count();
-                        if mine < autoapprove::PENDING_CAP {
-                            pending.push(card);
+                            .enumerate()
+                            .filter(|(_, p)| p.account_id == account_id)
+                            .map(|(index, _)| index)
+                            .collect();
+                        if mine.len() >= autoapprove::PENDING_CAP {
+                            if let Some(oldest) = mine
+                                .into_iter()
+                                .min_by_key(|&index| pending[index].first_seen)
+                            {
+                                pending.remove(oldest);
+                            }
                         }
+                        pending.push(card);
                     }
                     drop(pending);
                     emit_state(app);
@@ -1172,7 +1241,13 @@ fn handle_auto_approve_signal(app: &AppHandle, account_id: &str, signal: autoapp
             // in time) is logged and marked done. A forged
             // confirmation logs nothing.
             if let Some(approved) = approved {
-                state.auto_approve_clicked.lock().unwrap().insert(key);
+                state.auto_approve_clicked.lock().unwrap().insert(
+                    (
+                        account_id.to_string(),
+                        autoapprove::content_key(&key.1).to_string(),
+                    ),
+                    std::time::Instant::now(),
+                );
                 {
                     let mut store = state.store.lock().unwrap();
                     autoapprove::push_log(
@@ -1213,7 +1288,9 @@ fn handle_auto_approve_signal(app: &AppHandle, account_id: &str, signal: autoapp
             let changed = pending.len() != before;
             drop(pending);
             state.auto_approve_approved.lock().unwrap().remove(&key);
-            state.auto_approve_clicked.lock().unwrap().remove(&key);
+            // Clicked state is kept until its expiry: an
+            // identical card recreated inside the window is a
+            // re-render, not a new approval.
             if changed {
                 emit_state(app);
             }
@@ -1259,6 +1336,8 @@ fn snapshot(app: &AppHandle) -> Snapshot {
                         Some(_) => "active".to_string(),
                     },
                     agent_status,
+                    waiting_expired: !account.sleeping
+                        && radar.is_expired_waiting(&account.id, now),
                     status_since,
                     account: account.clone(),
                 }
@@ -1700,8 +1779,27 @@ fn handle_permission_request(
     // Locked: no capture at all, not even a stored Always grant.
     // The page is hidden and traffic blocked, but its JS keeps
     // running and could record now and upload after unlock.
-    if *app.state::<AppState>().locked.lock().unwrap() {
-        return PermissionResponse::Deny;
+    // The same native gate covers the voice full-block and a
+    // route that is not proven: the isolation script's live
+    // apply only reaches the top frame, so a Space subframe
+    // that missed it must still find the microphone itself
+    // denied here — a stored Always-allow never overrides a
+    // blocked voice lane or a blocked route. Camera follows
+    // the route (record-now-upload-later), microphone follows
+    // both.
+    {
+        let state = app.state::<AppState>();
+        if *state.locked.lock().unwrap()
+            || !state.machine.lock().unwrap().traffic_allowed()
+        {
+            return PermissionResponse::Deny;
+        }
+        if media_kind == "microphone" {
+            let store = state.store.lock().unwrap();
+            if store.state.isolation.block_voice_call {
+                return PermissionResponse::Deny;
+            }
+        }
     }
     let Some(host) = host.and_then(media::sanitize_host) else {
         return PermissionResponse::Deny;
@@ -1790,9 +1888,19 @@ fn handle_download_event(
         DownloadEvent::Requested { url, destination } => {
             // Linux registers this handler on the shared WebContext:
             // one download can fire Requested once per webview ever
-            // created on that context. A repeat for the same URL a
-            // moment later is that duplicate, not a second file.
-            if let Some(existing) = download::recent_destination(url.as_str()) {
+            // created on that context. Only a repeat for the same
+            // account, URL and suggested name a moment later is
+            // that duplicate; anything else is a distinct request
+            // and reserves its own destination below.
+            let suggested_name = destination
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_string);
+            if let Some(existing) = download::recent_destination(
+                url.as_str(),
+                account_id,
+                suggested_name.as_deref(),
+            ) {
                 *destination = existing;
                 return true;
             }
@@ -1828,12 +1936,14 @@ fn handle_download_event(
             // The default Downloads folder may have been deleted;
             // the engine will not recreate it for us.
             let _ = std::fs::create_dir_all(&dir);
-            let suggested = destination
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_string);
-            *destination = download::destination(&dir, &url, suggested.as_deref());
-            download::note_requested(url.as_str(), destination);
+            *destination =
+                download::destination(&dir, &url, suggested_name.as_deref());
+            download::note_requested(
+                url.as_str(),
+                account_id,
+                suggested_name.as_deref(),
+                destination,
+            );
             true
         }
         DownloadEvent::Finished {
@@ -1845,7 +1955,7 @@ fn handle_download_event(
             // record = duplicate Finished (Linux shared context)
             // or a download we never placed: stay silent instead
             // of a false "Download failed." over a success.
-            let recorded = download::take_finished(url.as_str(), path.as_deref());
+            let recorded = download::take_finished(url.as_str(), path.as_deref(), success);
             let Some(dest) = recorded.or_else(|| path.clone().filter(|p| success && p.is_file()))
             else {
                 return true;
@@ -2097,6 +2207,13 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 }
                 state.route_gate.current()
             };
+            // A data:/blob:/about: popup is never a sign-in page:
+            // navigation_allowed lets those schemes load in-app
+            // for Space frames, but a popup window carrying one
+            // is a phishing surface with our chrome around it.
+            if matches!(url.scheme(), "data" | "blob" | "about") {
+                return NewWindowResponse::Deny;
+            }
             // A new-window request is a user-gesture popup
             // (target="_blank", middle/ctrl-click, window.open the
             // init script did not claim), not a subframe load, so
@@ -2194,7 +2311,13 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 }
                 // Same silent deny as the account webview: hidden
                 // subframes in the auth popup must not spawn
-                // system-browser tabs either (issue #1).
+                // system-browser tabs either (issue #1). A data:
+                // navigation inside the auth popup is denied
+                // outright (phishing page in sign-in chrome);
+                // blob:/about:blank subframes stay allowed.
+                if url.scheme() == "data" {
+                    return false;
+                }
                 navigation_allowed(url)
             });
             #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -2623,21 +2746,28 @@ fn close_action(close_to_tray: bool, tray_available: bool) -> CloseAction {
     }
 }
 
-/// Whether the native keep-alive poke is due: the main window
-/// is hidden (tray) or minimized, so page timers may be
-/// throttled by the engine, and the auto-approve gates could
-/// actually open (unlocked, route traffic allowed). While the
-/// window is visible the page's own interval is authoritative
-/// and the poke would only add scans; while locked/blocked a
-/// scan cannot click anyway, so poking would burn battery for
-/// nothing.
+/// Whether the native keep-alive poke is due for one
+/// account: its page timers may be throttled by the engine
+/// (hidden window, minimized, or a non-active hidden
+/// webview), and the auto-approve gates could actually open
+/// (unlocked, route traffic allowed). For the active account
+/// in a visible window the page's own interval is
+/// authoritative; while locked/blocked a scan cannot click
+/// anyway, so poking would burn battery for nothing.
 fn keep_alive_poke_due(
     window_visible: bool,
     window_minimized: bool,
     locked: bool,
     traffic_allowed: bool,
+    is_active_account: bool,
 ) -> bool {
-    (!window_visible || window_minimized) && !locked && traffic_allowed
+    // Non-active accounts are hidden webviews even in a
+    // visible window, so their timers throttle the same way;
+    // the active account only needs the poke while the whole
+    // window is hidden/minimized.
+    (!window_visible || window_minimized || !is_active_account)
+        && !locked
+        && traffic_allowed
 }
 
 /// Accounts the keep-alive poke may wake: awake and with
@@ -6282,26 +6412,53 @@ fn live_cookie_to_stored(
 /// the user profile ACL of wherever the user chose to save.
 fn write_session_file(path: &std::path::Path, text: &str) -> Result<(), String> {
     use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
-        .map_err(|e| format!("Could not write the session file: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+    // Temp file in the same folder + rename: a failed write
+    // never truncates a pre-existing file at the picked path,
+    // and the session file only appears whole.
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let temp = dir.join(format!(
+        ".muse-deck-session-{}-{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    let write_temp = |temp: &std::path::Path| -> Result<(), String> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(temp)
             .map_err(|e| format!("Could not write the session file: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("Could not write the session file: {e}"))?;
+        }
+        file.write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|e| format!("Could not write the session file: {e}"))
+    };
+    if let Err(error) = write_temp(&temp) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
     }
-    file.set_len(0)
-        .and_then(|()| file.write_all(text.as_bytes()))
-        .and_then(|()| file.sync_all())
-        .map_err(|e| format!("Could not write the session file: {e}"))
+    // Rename over the target; Windows refuses to rename onto
+    // an existing file, so only there fall back to removing
+    // the target first (the temp is already complete).
+    if std::fs::rename(&temp, path).is_err() {
+        if path.exists() {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Err(error) = std::fs::rename(&temp, path) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(format!("Could not write the session file: {error}"));
+        }
+    }
+    Ok(())
 }
 
 /// Export this account's session as a password-encrypted file.
@@ -6366,6 +6523,19 @@ async fn export_session_file(
     })
     .await
     .map_err(|e| format!("Could not read this account's session cookies: {e}"))??;
+    // Stored-only is a possibly stale key: with no live
+    // cookies the account is signed out (or never opened), and
+    // exporting the stored copy would write a file that may
+    // not sign anyone in. Refuse honestly.
+    if live.is_empty() {
+        return Err(if lang == "id" {
+            "Cookie hidup akun ini kosong — kemungkinan belum masuk. Cookie tersimpan saja bisa basi, jadi tidak diekspor. Masuk dulu di akun ini, lalu ekspor lagi."
+                .to_string()
+        } else {
+            "This account's live cookies are empty — it is probably signed out. Stored cookies alone may be stale, so they are not exported. Sign in on this account first, then export again."
+                .to_string()
+        });
+    }
     let now = now_unix();
     let merged = cookie::merge_for_export(&stored, &live, now, lang)?;
     if merged.is_empty() {
@@ -7912,6 +8082,27 @@ fn lock_app(app: &AppHandle) {
     state.forwarder.set_mode(Upstream::Blocked);
     hide_account_webviews(app);
     close_auth_popups(app);
+    // Bump the auto-approve generation in every account page:
+    // a click script queued before the lock must refuse when
+    // it lands, even after unlock.
+    {
+        let labels: Vec<String> = {
+            let store = state.store.lock().unwrap();
+            store
+                .state
+                .accounts
+                .iter()
+                .map(|account| account_label(&account.id))
+                .collect()
+        };
+        for label in labels {
+            if let Some(webview) = app.get_webview(&label) {
+                let _ = webview.eval(autoapprove::bump_generation_script(
+                    test_home_active(),
+                ));
+            }
+        }
+    }
     // Voice-blocked config closes any live call at lock time.
     refresh_isolation(app, false);
     emit_state(app);
@@ -8772,6 +8963,22 @@ fn monitor_loop(app: AppHandle) {
             if tick.is_multiple_of(3) {
                 poke_auto_approve_keep_alive(&app);
             }
+            // Legacy pending cards expire on the monitor clock
+            // too, not only when a new card happens to report:
+            // a stale inbox must not sit (or starve the cap)
+            // for the whole session.
+            if tick.is_multiple_of(15) {
+                let state = app.state::<AppState>();
+                let cutoff = now_secs().saturating_sub(30 * 60);
+                let mut pending = state.auto_approve_pending.lock().unwrap();
+                let before = pending.len();
+                pending.retain(|card| card.first_seen >= cutoff);
+                let pruned = pending.len() != before;
+                drop(pending);
+                if pruned {
+                    emit_state(&app);
+                }
+            }
             // Radar poke (~every 30s): the waiting-approval
             // heartbeat must survive hidden-page timer
             // suspension on macOS/Linux even for accounts whose
@@ -9206,7 +9413,7 @@ pub fn run() {
                 media_prompted: Mutex::new(std::collections::HashMap::new()),
                 agent_radar: Mutex::new(radar::Tracker::default()),
                 auto_approve_pending: Mutex::new(Vec::new()),
-                auto_approve_clicked: Mutex::new(std::collections::HashSet::new()),
+                auto_approve_clicked: Mutex::new(std::collections::HashMap::new()),
                 auto_approve_approved: Mutex::new(std::collections::HashMap::new()),
                 last_applied_route_kind: Mutex::new(None),
                 new_chat_tracking: Mutex::new(None),
@@ -9828,16 +10035,18 @@ mod tests {
     #[test]
     fn keep_alive_poke_only_when_hidden_and_gates_can_open() {
         // Hidden to tray / minimized, unlocked, route allowed.
-        assert!(keep_alive_poke_due(false, false, false, true));
-        assert!(keep_alive_poke_due(true, true, false, true));
-        assert!(keep_alive_poke_due(false, true, false, true));
-        // Visible window: the page interval is authoritative.
-        assert!(!keep_alive_poke_due(true, false, false, true));
+        assert!(keep_alive_poke_due(false, false, false, true, true));
+        assert!(keep_alive_poke_due(true, true, false, true, true));
+        assert!(keep_alive_poke_due(false, true, false, true, true));
+        // Visible window, active account: page interval wins.
+        assert!(!keep_alive_poke_due(true, false, false, true, true));
+        // Visible window, non-active hidden webview: poke.
+        assert!(keep_alive_poke_due(true, false, false, true, false));
         // Locked or fail-closed blocked: a scan cannot click,
         // so poking would only burn battery.
-        assert!(!keep_alive_poke_due(false, false, true, true));
-        assert!(!keep_alive_poke_due(false, false, false, false));
-        assert!(!keep_alive_poke_due(true, true, true, false));
+        assert!(!keep_alive_poke_due(false, false, true, true, false));
+        assert!(!keep_alive_poke_due(false, false, false, false, false));
+        assert!(!keep_alive_poke_due(true, true, true, false, false));
     }
 
     #[test]

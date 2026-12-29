@@ -271,15 +271,18 @@ function assertTcpOnlySdp(sdp, label) {
   };
   emit(UDP_HOST);
   emit(TCP_ACTIVE);
+  // Local TCP passive host advertises a reachable LAN
+  // endpoint: dropped on desktop too (direction-aware; the
+  // remote passive VIP still passes via addIceCandidate).
   emit(TCP_PASSIVE);
   emit(null);
-  assert.deepEqual(seen, [TCP_ACTIVE, TCP_PASSIVE, null],
-    "onicecandidate: UDP dropped, TCP + end kept");
-  assert.deepEqual(listened, [TCP_ACTIVE, TCP_PASSIVE, null],
-    "addEventListener: UDP dropped, TCP + end kept");
+  assert.deepEqual(seen, [TCP_ACTIVE, null],
+    "onicecandidate: UDP + local passive host dropped, TCP active + end kept");
+  assert.deepEqual(listened, [TCP_ACTIVE, null],
+    "addEventListener: UDP + local passive host dropped, TCP active + end kept");
   pc.removeEventListener("icecandidate", listener);
   emit(TCP_ACTIVE);
-  assert.equal(listened.length, 3, "removeEventListener unwraps");
+  assert.equal(listened.length, 2, "removeEventListener unwraps");
 
   assertTcpOnlySdp((await pc.createOffer()).sdp, "createOffer");
   assertTcpOnlySdp((await pc.createAnswer()).sdp, "createAnswer");

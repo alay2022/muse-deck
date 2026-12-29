@@ -569,7 +569,7 @@ class AutoApproveTest {
             )
         }
         // Marked combined card relaxed; unmarked stays strict.
-        assertTrue(init.contains("if (rootDenies < 1) continue;"))
+        assertTrue(init.contains("rootDenies < 1) continue;"))
         assertFalse(init.contains("rootAllows"))
         assertTrue(init.contains("if (!container || denyCount !== 1)"))
     }

@@ -17214,6 +17214,10 @@ class MainActivity : AppCompatActivity() {
      * menyimpan media/file yang tidak punya tombol download
      * (menu download kartu file bisa tidak muncul di WebView).
      */
+    // Touch listener only records coordinates for the long-press
+    // probe and never consumes the event (returns false), so
+    // performClick semantics stay with the WebView itself.
+    @SuppressLint("ClickableViewAccessibility")
     private fun installMediaLongPress(web: WebView, accountId: String) {
         var lastTouchX = 0f
         var lastTouchY = 0f

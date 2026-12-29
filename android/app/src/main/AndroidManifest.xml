@@ -19,6 +19,12 @@
       lalu dialog runtime Android. Tidak pernah diminta di awal.
     -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- WebRTC audio path must set MODE_IN_COMMUNICATION / route
+         via AudioManager when capture starts; without this normal
+         (install-time, no prompt) permission getUserMedia rejects
+         NotReadableError ("microphone unavailable") even with
+         RECORD_AUDIO granted. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature
         android:name="android.hardware.microphone"

@@ -1090,6 +1090,19 @@ class MainActivity : AppCompatActivity() {
             } else {
                 null
             }
+            if (callback == null && uris != null && uris.isNotEmpty()) {
+                // Process died while the picker was foreground:
+                // the page callback is gone, say so instead of
+                // silently dropping the picked file.
+                toast(
+                    s(
+                        "Aplikasi dimuat ulang saat memilih file; " +
+                            "pilih file-nya lagi ya.",
+                        "The app reloaded while picking; " +
+                            "please pick the file again."
+                    )
+                )
+            }
             callback?.onReceiveValue(uris)
         }
 
@@ -16783,6 +16796,19 @@ class MainActivity : AppCompatActivity() {
             if (account?.sleeping == true) wakeAccount(account)
             return
         }
+        // Leaving an account releases its mic/call: a background
+        // track makes the next account's call fail
+        // NotReadableError ("close other apps" - it was us).
+        webViews[activeAccountId]?.evaluateJavascript(
+            "if(window.__museDeckReleaseMic)" +
+                "window.__museDeckReleaseMic();",
+            null
+        )
+        popupWebView?.evaluateJavascript(
+            "if(window.__museDeckReleaseMic)" +
+                "window.__museDeckReleaseMic();",
+            null
+        )
         activeAccountId = id
         accounts.firstOrNull { it.id == id }?.let {
             if (it.sleeping) it.sleeping = false
@@ -19685,7 +19711,17 @@ class MainActivity : AppCompatActivity() {
             this@MainActivity.filePathCallback = filePathCallback
             this@MainActivity.fileChooserAccountId = accountId
             this@MainActivity.fileChooserFromPopup = isPopup
-            val intent = fileChooserParams?.createIntent()
+            // ACTION_OPEN_DOCUMENT, not createIntent()'s
+            // GET_CONTENT: Photo Picker proxy URIs have unstable
+            // mtime and Chromium rejects the picked photo at
+            // upload (ERR_UPLOAD_FILE_CHANGED). See FileChooser.
+            val intent = fileChooserParams?.let { params ->
+                FileChooser.intent(
+                    params.acceptTypes,
+                    params.mode ==
+                        FileChooserParams.MODE_OPEN_MULTIPLE
+                )
+            }
             if (intent == null) {
                 this@MainActivity.filePathCallback = null
                 this@MainActivity.fileChooserAccountId = null
@@ -19697,6 +19733,21 @@ class MainActivity : AppCompatActivity() {
                 fileChooserLauncher.launch(intent)
                 true
             } catch (e: Exception) {
+                // DocumentsUI disabled on some OEM builds: fall
+                // back to the platform intent before giving up.
+                val fallback = try {
+                    fileChooserParams?.createIntent()
+                } catch (e2: Exception) {
+                    null
+                }
+                if (fallback != null) {
+                    try {
+                        fileChooserLauncher.launch(fallback)
+                        return true
+                    } catch (e2: Exception) {
+                        // fall through to null answer below
+                    }
+                }
                 // Tidak ada pemilih file: callback wajib dijawab null,
                 // kalau tidak halaman menunggu selamanya.
                 this@MainActivity.filePathCallback = null

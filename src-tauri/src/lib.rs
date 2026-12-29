@@ -1496,6 +1496,32 @@ fn handle_permission_request(
     host: Option<&str>,
     kind: PermissionKind,
 ) -> PermissionResponse {
+    // Clipboard read (paste image) and File System Access
+    // (showOpenFilePicker readwrite) are how the composer attach
+    // flow works on Windows; blanket Deny silently ate picked
+    // photos. Hand them to the engine's native prompt (Default,
+    // like a browser) for muse.ai only, never while locked.
+    if matches!(
+        kind,
+        PermissionKind::ClipboardRead | PermissionKind::FileSystemAccess
+    ) {
+        let state = app.state::<AppState>();
+        if *state.locked.lock().unwrap()
+            || *state.modal_open.lock().unwrap()
+            || !state.machine.lock().unwrap().traffic_allowed()
+        {
+            return PermissionResponse::Deny;
+        }
+        let host_ok = host.and_then(media::sanitize_host).is_some_and(|host| {
+            media::host_may_prompt(&host)
+                || (test_home_active() && matches!(host.as_str(), "127.0.0.1" | "localhost"))
+        });
+        return if host_ok {
+            PermissionResponse::Default
+        } else {
+            PermissionResponse::Deny
+        };
+    }
     let media_kind = match kind {
         PermissionKind::Microphone => Some("microphone"),
         PermissionKind::Camera => Some("camera"),
@@ -1780,6 +1806,10 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
         )
     };
     let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(start_url))
+        // Tauri's drag-drop handler claims OS drops and the page
+        // never sees HTML5 drop (attach-by-drag silently dead on
+        // every OS). Deck does not use Tauri drop events.
+        .disable_drag_drop_handler()
         .user_agent(user_agent())
         .initialization_script(init_script)
         .zoom_hotkeys_enabled(true)
@@ -1972,6 +2002,7 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 &auth_label,
                 WebviewUrl::External(url),
             )
+            .disable_drag_drop_handler()
             .title("Sign in")
             .inner_size(popup_w.max(320.0), popup_h.max(420.0))
             .user_agent(user_agent())
@@ -3638,6 +3669,16 @@ async fn switch_account(app: AppHandle, account_id: String) -> Result<Snapshot, 
         (store.state.accounts.clone(), was_sleeping)
     };
     schedule_state_save(&app);
+    // Leaving an account releases its mic/call (Android twin):
+    // a background track makes the next account's call fail
+    // NotReadableError. Only other accounts are swept.
+    for account in accounts.iter().filter(|a| a.id != account_id) {
+        if let Some(webview) = app.get_webview(&account_label(&account.id)) {
+            let _ = webview.eval(
+                "if(window.__museDeckReleaseMic)window.__museDeckReleaseMic();",
+            );
+        }
+    }
     // The permanent webview should already exist; create it if an
     // earlier attempt failed, so switching doubles as a retry.
     if let Some(account) = accounts.iter().find(|a| a.id == account_id) {
@@ -8292,6 +8333,8 @@ pub fn run() {
             // ratio, which fights the explicit fit_shell below and can
             // leave the shell viewport smaller than the window (modal
             // backdrop ending mid-window). fit_shell owns the size.
+            // Shell keeps Tauri's drag-drop handler: a missed
+            // drop must never navigate the shell to file://.
             let mut shell = WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()));
             // Shell downloads (room invite/export text files) get
             // the same policy as account pages: chosen folder,

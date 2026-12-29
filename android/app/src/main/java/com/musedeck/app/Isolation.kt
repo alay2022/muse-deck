@@ -296,6 +296,8 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
   var OrigRTC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
   var OrigDesc = window.RTCSessionDescription;
   var live = new Set();
+  var liveAudioTracks = new Set();
+  var micGeneration = 0;
   var forcedBlocked = false;
   function isBlockedNow() {
     return forcedBlocked || isBlocked();
@@ -719,14 +721,43 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
   }
   lockValue(window, 'RTCPeerConnection', VoiceRTC);
   lockValue(window, 'webkitRTCPeerConnection', VoiceRTC);
+  function stopTracks(tracks) {
+    tracks.forEach(function (track) {
+      liveAudioTracks.delete(track);
+      try { track.stop(); } catch (e) {}
+    });
+  }
   function closeLiveCalls() {
     var pcs = Array.from(live);
     live.clear();
+    // pc.close() does not stop the mic, so stop the call's own
+    // sender tracks. Dictation streams (no PeerConnection)
+    // survive a route flap / voice-block toggle.
+    var callTracks = [];
     pcs.forEach(function (pc) {
+      try {
+        pc.getSenders().forEach(function (sender) {
+          if (sender.track && sender.track.kind === 'audio') {
+            callTracks.push(sender.track);
+          }
+        });
+      } catch (e) {}
       try { pc.close(); } catch (e) {}
     });
+    stopTracks(callTracks);
   }
   lockValue(window, '__museDeckCloseVoiceCalls', closeLiveCalls);
+  // Leaving the account releases every mic track: a background
+  // account holding one makes the next call fail
+  // NotReadableError ("microphone unavailable, close other
+  // apps") even though Deck itself is the holder. The
+  // generation bump also kills a getUserMedia still pending
+  // at switch time when it resolves afterwards.
+  lockValue(window, '__museDeckReleaseMic', function () {
+    micGeneration++;
+    closeLiveCalls();
+    stopTracks(Array.from(liveAudioTracks));
+  });
   // Latch this page blocked AND close live calls: the old page
   // cannot start a new call while a reload installs the
   // blocked script (or while no reload happens at all).
@@ -820,9 +851,32 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
           }
           return Promise.reject(denied);
         }
+        var generation = micGeneration;
         return origGUM.call(
           this && this.getUserMedia ? this : mediaDevices,
-          mergeConstraints(constraints));
+          mergeConstraints(constraints)).then(function (stream) {
+          var tracks = [];
+          try { tracks = stream.getAudioTracks(); } catch (e) {}
+          if (generation !== micGeneration) {
+            stopTracks(tracks);
+            var denied;
+            try {
+              denied = new DOMException(
+                'Permission denied', 'NotAllowedError');
+            } catch (e) {
+              denied = new Error('Permission denied');
+              denied.name = 'NotAllowedError';
+            }
+            throw denied;
+          }
+          tracks.forEach(function (track) {
+            liveAudioTracks.add(track);
+            track.addEventListener('ended', function () {
+              liveAudioTracks.delete(track);
+            });
+          });
+          return stream;
+        });
       };
       if (mediaDevicesProto) {
         lockValue(mediaDevicesProto, 'getUserMedia', gumWrapper);
@@ -843,8 +897,24 @@ function installVoiceTcp(isBlocked, gumGate, allowUdp) {
           }
           return;
         }
+        var generation = micGeneration;
         return legacy.call(
-          navigator, mergeConstraints(constraints), success, error);
+          navigator, mergeConstraints(constraints),
+          function (stream) {
+            var tracks = [];
+            try { tracks = stream.getAudioTracks(); } catch (e) {}
+            if (generation !== micGeneration) {
+              stopTracks(tracks);
+              if (typeof error === 'function') {
+                error(blockedError());
+              }
+              return;
+            }
+            tracks.forEach(function (track) {
+              liveAudioTracks.add(track);
+            });
+            if (typeof success === 'function') success(stream);
+          }, error);
       };
       if (navigatorProto && navigatorProto[name]) {
         lockValue(navigatorProto, name, legacyWrapper);

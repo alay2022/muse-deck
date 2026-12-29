@@ -50,9 +50,12 @@ assert.match(main, /pendingMediaList/);
 // Per-file removal + honest partial-failure summary.
 assert.match(main, /Hapus lampiran \$\{pending\.name\}/);
 assert.match(main, /lampiran terkirim/);
-// The page file chooser keeps the page's own multiple mode:
-// createIntent() is what carries EXTRA_ALLOW_MULTIPLE.
-assert.match(main, /fileChooserParams\?\.createIntent\(\)/);
+// The page file chooser keeps the page's own multiple mode via
+// our ACTION_OPEN_DOCUMENT builder (createIntent()'s
+// GET_CONTENT Photo Picker proxy URIs fail upload with
+// ERR_UPLOAD_FILE_CHANGED); createIntent stays only as fallback.
+assert.match(main, /FileChooser\.intent\(/);
+assert.match(main, /MODE_OPEN_MULTIPLE/);
 ok("bulk multi-file attach: picker, list, per-file remove, partial summary");
 
 // ---- paste attachment -----------------------------------------

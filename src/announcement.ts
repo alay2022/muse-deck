@@ -64,6 +64,7 @@ export const ANNOUNCEMENT_SECTIONS: AnnouncementSection[] = [
     items: [
       item("no-vpn", "announcementNoVpn"),
       item("smart-approve", "announcementSmartApprove"),
+      item("voice-call", "announcementVoiceCall"),
     ],
   },
   {

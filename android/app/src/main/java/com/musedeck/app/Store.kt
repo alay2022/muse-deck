@@ -28,9 +28,10 @@ data class Account(
     /** Pin: selalu di atas daftar hub akun. */
     var pinned: Boolean = false,
     /**
-     * Auto-approve kartu persetujuan muse.ai. Mati secara
-     * bawaan; data lama tanpa field ini = mati, daftar percaya
-     * kosong (lihat AutoApprove.kt).
+     * Auto-approve kartu persetujuan muse.ai. Nyala +
+     * approve ALL secara bawaan (DWYOR); data lama tanpa
+     * field ini ikut nyala ALL, enabled=false tersimpan
+     * tetap mati (lihat AutoApprove.kt).
      */
     var autoApprove: AutoApproveConfig = AutoApproveConfig(),
     /** Folder pengelompok akun; null = tanpa folder. Hapus
@@ -82,17 +83,21 @@ class Store(context: Context) {
                         o.optBoolean("sleeping", false),
                         // Data lama tanpa field pin = belum di-pin.
                         o.optBoolean("pinned", false),
-                        // Auto-approve: entri rusak dibersihkan,
-                        // bukan ditebak. Tanpa field = mati.
-                        AutoApproveConfig(
-                            enabled = o.optBoolean(
-                                "autoApproveEnabled", false
+                        // Auto-approve: field hilang (data
+                        // lama) = bawaan baru nyala ALL;
+                        // boolean eksplisit selalu menang.
+                        autoApproveConfigFromStored(
+                            enabled = o.storedBoolean(
+                                "autoApproveEnabled"
                             ),
-                            warned = o.optBoolean(
-                                "autoApproveWarned", false
+                            approveAll = o.storedBoolean(
+                                "autoApproveAll"
                             ),
-                            smart = o.optBoolean(
-                                "autoApproveSmart", false
+                            warned = o.storedBoolean(
+                                "autoApproveWarned"
+                            ),
+                            smart = o.storedBoolean(
+                                "autoApproveSmart"
                             ),
                             trustedSites = jsonStringList(
                                 o.optJSONArray("trustedSites")
@@ -103,7 +108,7 @@ class Store(context: Context) {
                             trustedChats = jsonStringList(
                                 o.optJSONArray("trustedChats")
                             )
-                        ).sanitized(),
+                        ),
                         o.optString("folderId", "").ifBlank { null }
                     )
                 )
@@ -128,6 +133,7 @@ class Store(context: Context) {
                     .put("sleeping", a.sleeping)
                     .put("pinned", a.pinned)
                     .put("autoApproveEnabled", a.autoApprove.enabled)
+                    .put("autoApproveAll", a.autoApprove.approveAll)
                     .put("autoApproveWarned", a.autoApprove.warned)
                     .put("autoApproveSmart", a.autoApprove.smart)
                     .put(
@@ -311,7 +317,10 @@ class Store(context: Context) {
             tzMode = parseMode(prefs.getString(KEY_TZ_MODE, null)),
             tzCustom = prefs.getString(KEY_TZ_CUSTOM, null) ?: "Asia/Singapore",
             langMode = parseMode(prefs.getString(KEY_LANG_MODE, null)),
-            langCustom = prefs.getString(KEY_LANG_CUSTOM, null) ?: "en-SG"
+            langCustom = prefs.getString(KEY_LANG_CUSTOM, null) ?: "en-SG",
+            // Hilang = false (panggilan TCP-only nyala); hanya
+            // opt-out eksplisit user yang memblokir penuh.
+            blockVoiceCall = prefs.getBoolean(KEY_BLOCK_VOICE_CALL, false)
         )
         set(value) {
             prefs.edit()
@@ -319,6 +328,7 @@ class Store(context: Context) {
             .putString(KEY_TZ_CUSTOM, value.tzCustom)
             .putString(KEY_LANG_MODE, value.langMode.name)
             .putString(KEY_LANG_CUSTOM, value.langCustom)
+            .putBoolean(KEY_BLOCK_VOICE_CALL, value.blockVoiceCall)
             .commit()
         }
 
@@ -860,6 +870,7 @@ class Store(context: Context) {
         private const val KEY_TZ_CUSTOM = "isolationTzCustom"
         private const val KEY_LANG_MODE = "isolationLangMode"
         private const val KEY_LANG_CUSTOM = "isolationLangCustom"
+        private const val KEY_BLOCK_VOICE_CALL = "isolationBlockVoiceCall"
         private const val KEY_UI_LANGUAGE = "uiLanguage"
         private const val KEY_ONBOARDING_DONE = "onboardingTourDone"
         private const val KEY_UPDATE_AUTO = "updateAutoCheck"
@@ -883,3 +894,19 @@ class Store(context: Context) {
         private const val KEY_PROJECTS = "projects"
     }
 }
+
+/**
+ * Boolean tersimpan apa adanya; hilang/rusak = null (bawaan
+ * pemanggil). String "true"/"false" dari data lama tetap
+ * dihormati supaya opt-out tidak pernah hidup lagi.
+ */
+private fun JSONObject.storedBoolean(key: String): Boolean? =
+    when (val value = opt(key)) {
+        is Boolean -> value
+        is String -> when (value.lowercase()) {
+            "true" -> true
+            "false" -> false
+            else -> null
+        }
+        else -> null
+    }

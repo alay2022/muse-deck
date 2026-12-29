@@ -11,7 +11,7 @@ assert.match(read("src-tauri/src/store.rs"), /pub weekly_used_pct/);
 assert.match(read("src-tauri/src/lib.rs"), /account\.weekly_used_pct = merged_weekly/);
 // Hub signature includes usage so the row rebuilds when it changes.
 assert.match(read("src/main.ts"), /a\.weeklyUsedPct \?\? null, a\.additionalMillions/);
-assert.match(read("src/main.ts"), /approve\.smart/);
+assert.match(read("src/main.ts"), /approveAll/);
 assert.match(read("src/styles.css"), /#app\.projects-open \{\s*\n?\s*grid-template-columns: 44px 1fr/);
 assert.match(read("src/roomchat.ts"), /sendingRoom/);
 assert.match(read("src/roomchat.ts"), /removeActiveLocally\(t\("roomDeletedDone", \{ title \}\), entry\)/);

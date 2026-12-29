@@ -1,7 +1,7 @@
 // Auto-approve contract test. Static checks that the desktop
-// (Rust), Android (Kotlin), and page-script copies of the trust
-// rules cannot drift apart, that the feature is off by default
-// on both platforms, and that the shell wiring exists.
+// (Rust), Android (Kotlin), and page-script copies of the rules
+// cannot drift apart, that approve-ALL is the default on both
+// platforms (DWYOR), and that the shell wiring exists.
 // Run: node tests/auto-approve.test.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -113,16 +113,80 @@ assert.ok(
 );
 assert.ok(rustCore.includes("ACTION_ALLOW"), "action-labelled buttons");
 assert.ok(rustCore.includes("ALLOW_ONCE"), "allow-once preference");
-assert.ok(rustCore.includes("denyCount !== 1"), "combined card guard");
+assert.ok(rustCore.includes("denyCount !== 1"), "unmarked combined guard");
+assert.ok(rustCore.includes("rootDenies < 1"), "marked combined relaxed");
+for (const verb of ["delete", "pay", "checkout", "confirm", "yes", "run",
+  "execute", "upload", "transfer", "subscribe", "order", "book", "schedule",
+  "hapus", "bayar", "beli", "konfirmasi", "lanjut", "ya", "jalankan",
+  "unggah", "berlangganan", "pesan", "periksa"]) {
+  assert.ok(rustCore.includes(verb), `ACTION_ALLOW missing ${verb}`);
+}
 ok("page finder core identical desktop/Android");
 
-// Default off everywhere; backup import forces off.
+// Finder hardening stays in sync: navigation rank below Always
+// allow, Keep deny, 32-button combined cap, prose-only context,
+// short-number fingerprint, gone clears clicked state, and the
+// legacy Always-allow gate is rank 3 exactly (rank 4 nav is not
+// a standing grant) in decide + click script on both platforms.
+for (const [name, text] of [["rust", rust], ["kotlin", kotlin]]) {
+  assert.ok(text.includes("NAV_ACTION"), `${name} nav rank`);
+  assert.ok(text.includes("return 4"), `${name} nav rank 4`);
+  assert.ok(text.includes("keep|tolak"), `${name} DENY keep`);
+  assert.ok(text.includes("rootButtons.length > 32"), `${name} cap 32`);
+  assert.ok(text.includes("function contextText"), `${name} prose context`);
+  assert.ok(text.includes("[0-9]{6,}"), `${name} fingerprint masking`);
+  assert.ok(
+    text.includes("delete window.__museDeckAutoApproveClicked[fp]"),
+    `${name} gone clears clicked`,
+  );
+  assert.ok(text.includes("delete lastSentAt[fp]"), `${name} gone clears throttle`);
+  assert.ok(!text.includes("rank >= 3) break"), `${name} no rank>=3 click gate`);
+  assert.ok(!text.includes("rank >= 3) {"), `${name} no rank>=3 decide gate`);
+}
+assert.ok(rust.includes("card.rank == 3"));
+assert.ok(kotlin.includes("card.rank == 3"));
+assert.ok(rust.includes("card.rank === 3"));
+assert.ok(kotlin.includes("card.rank === 3"));
+ok("finder hardening + rank-3 gate identical desktop/Android");
+
+// Approve-ALL default everywhere; stored opt-out respected;
+// backup import forces off; first manual enable warns.
 assert.match(store, /#\[serde\(default\)\]\s*\n\s*pub auto_approve/);
 assert.match(rust, /pub struct AutoApproveConfig \{[^}]*pub enabled: bool/);
-assert.match(androidStore, /"autoApproveEnabled", false/);
+assert.match(rust, /#\[serde\(default = "default_true"\)\]\s*\n\s*pub approve_all: bool/);
+assert.match(rust, /impl Default for AutoApproveConfig/);
+assert.match(rust, /enabled: true,\s*\n\s*approve_all: true,/);
+assert.match(rust, /Decision::Click\(MatchedBy::All\)/);
+assert.match(rust, /MatchedBy::All => "all"/);
+assert.match(androidStore, /"autoApproveAll"/);
 assert.match(backup, /sanitized\(true\)/);
 assert.match(lib, /auto-approve-warning-required/);
-ok("default off desktop/Android, backup forces off, warning gate");
+// Turning on manually always selects ALL; click eval reads the
+// live config and only guards read-only on the legacy path.
+assert.match(lib, /account\.auto_approve\.approve_all = true;/);
+assert.match(lib, /!approve_all\s*\n\s*&& matches!/);
+assert.match(main, /enabled: true,\s*\n\s*approveAll: true,/);
+ok("approve-ALL default desktop/Android, opt-out, backup off, warning gate");
+
+// No UI copy may claim the old gates (never-auto-click /
+// trusted-only / off-by-default / smart tier as a live mode).
+for (const stale of [
+  "never auto-clicked", "On — trusted only", "Nyala — hanya yang dipercaya",
+  "Off by default", "Mati secara bawaan", "whatsNewSmart",
+  "autoApproveSmart", "Smart mode", "Mode smart",
+]) {
+  assert.ok(!i18n.includes(stale), `stale i18n claim: ${stale}`);
+  assert.ok(!main.includes(stale), `stale main.ts claim: ${stale}`);
+  assert.ok(!html.includes(stale), `stale index.html claim: ${stale}`);
+}
+for (const key of ["matchedAll", "matchedSmart", "tourApproveAllTitle",
+  "tourApproveAllBody", "whatsNewApproveAllTitle", "whatsNewApproveAllBody"]) {
+  assert.ok(i18n.includes(`${key}:`), `i18n missing ${key}`);
+}
+assert.ok(main.includes('t("matchedAll")'), "log line labels ALL clicks");
+assert.ok(!main.includes("auto-approve-smart"), "smart toggle row removed");
+assert.ok(!main.includes("trustGroupHtml"), "trust groups removed from sheet");
+ok("UI copy honest: ALL default DWYOR, no stale gate claims");
 
 // Signal channel: intercepted navigation, muse.ai only, popup
 // denied, zero IPC (no invoke from account pages).
@@ -145,6 +209,10 @@ for (const command of [
   "clear_auto_approve_log",
 ]) {
   assert.ok(lib.includes(command), `lib missing ${command}`);
+}
+// untrust stays a backend command (legacy path); the sheet no
+// longer shows trust groups, so main.ts need not call it.
+for (const command of ["set_auto_approve", "clear_auto_approve_log"]) {
   assert.ok(main.includes(`"${command}"`), `main.ts missing ${command}`);
 }
 for (const key of [

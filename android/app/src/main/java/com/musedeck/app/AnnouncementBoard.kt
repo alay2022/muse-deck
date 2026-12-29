@@ -147,10 +147,17 @@ val ANNOUNCEMENT_SECTIONS: List<AnnouncementSection> = listOf(
             ),
             AnnouncementItem(
                 id = "smart-approve",
-                titleId = "Auto-approve smart (DWYOR)",
-                titleEn = "Smart auto-approve (DWYOR)",
-                bodyId = "Nyalakan Auto-approve, lalu Mode smart: kartu persetujuan risiko rendah (buka situs, unduh, aksi konektor baca-saja seperti cek kalender atau baca email) approve sendiri — kartu konektor inline di chat sekarang dikenali juga biar tugas tidak macet saat kamu pergi. Kartu destruktif dan uang selalu menunggumu; kirim, posting, unggah, dan tulisan konektor tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
-                bodyEn = "Turn on Auto-approve, then Smart mode: low-risk approval cards (open a site, download, read-only connector actions like checking a calendar or reading email) approve themselves — connector cards inline in the chat are now recognised too so tasks do not stall while you are away. Destructive and money cards always wait for you; sending, posting, uploading and connector writes still need your trust list. Off by default, every click logged — DWYOR, the risk is yours."
+                titleId = "Auto-approve ALL sekarang bawaan (DWYOR)",
+                titleEn = "Auto-approve ALL is now the default (DWYOR)",
+                bodyId = "Auto-approve sekarang NYALA secara bawaan di tiap akun dan approve ALL tanpa pengecualian: setiap kartu persetujuan di-approve sendiri — termasuk kirim, posting, unggah, tulisan konektor, hapus/destruktif, pembayaran, checkout, order, harga, dan Always allow. Tidak ada daftar percaya dan tidak ada peninjau kedua; deteksi bisa salah baca. Setiap klik tercatat di dialog auto-approve akun. Tidak mau? Matikan kapan saja dari menu akun, Auto-approve, lalu Matikan auto-approve — akun yang sudah kamu matikan tetap mati. DWYOR, risikonya tanggung sendiri.",
+                bodyEn = "Auto-approve is now ON by default on every account and approves ALL with no exceptions: every approval card approves itself — including send, post, upload, connector writes, delete/destructive, payment, checkout, order, price, and Always allow. No trust list and no second watcher; detection can misread a card. Every click is logged in the account's auto-approve dialog. Do not want it? Turn it off any time from the account menu, Auto-approve, then Turn off auto-approve — accounts you already turned off stay off. DWYOR, the risk is yours."
+            ),
+            AnnouncementItem(
+                id = "voice-call",
+                titleId = "Panggilan suara, hanya TCP (UDP diblokir)",
+                titleEn = "Voice call, TCP-only (UDP blocked)",
+                bodyId = "Dikte dan panggilan suara sekarang bisa dipakai saat VPN nyala: media panggilan hanya TCP dan UDP diblokir, jadi tidak bisa bocor di luar jalur lewat UDP, dan peredam gema tetap nyala. Di Windows media TCP mengikuti kebijakan jalur; di macOS/Linux dan Android media bisa langsung atau lewat tunnel tergantung jalur, dan server media bisa melihat IP asal media itu — DWYOR. Saklar blokir penuh ada di Privasi di kedua platform, dan panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
+                bodyEn = "Dictation and voice call now work with the VPN on: call media is TCP-only and UDP is blocked, so it cannot leak around the route over UDP, and echo cancellation stays on. On Windows the TCP media follows the route policy; on macOS/Linux and Android it may go direct or through the tunnel depending on the route, and the media server can see the IP the media exits from — DWYOR. A full-block toggle lives in Privacy on both platforms, and a call drops when the route changes, the app locks, or the account sleeps."
             )
         )
     ),

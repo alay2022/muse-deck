@@ -218,10 +218,10 @@ class UiLanguageTest {
 
     @Test
     fun `tour memuat project room-supabase dan sisa token`() {
-        // 9 langkah first-run, 9 langkah yang-baru; sorotan
+        // 10 langkah first-run, 10 langkah yang-baru; sorotan
         // tiap langkah menunjuk layar yang disebut teksnya.
-        assertEquals(9, TOUR_STEP_COUNT)
-        assertEquals(9, WHATS_NEW_STEP_COUNT)
+        assertEquals(10, TOUR_STEP_COUNT)
+        assertEquals(10, WHATS_NEW_STEP_COUNT)
         assertEquals(
             listOf(
                 TourTarget.CHAT_ROUTE,
@@ -232,6 +232,7 @@ class UiLanguageTest {
                 TourTarget.ROOM,
                 TourTarget.ACCOUNTS_LIST,
                 TourTarget.PRIVACY_VPN,
+                TourTarget.PRIVACY_ROUTE,
                 TourTarget.SETTINGS
             ),
             (0 until TOUR_STEP_COUNT).map { firstRunTourTarget(it) }
@@ -246,6 +247,7 @@ class UiLanguageTest {
                 TourTarget.ACCOUNTS_LIST,
                 TourTarget.ROOM,
                 TourTarget.ACCOUNTS_LIST,
+                TourTarget.PRIVACY_ROUTE,
                 TourTarget.PRIVACY_ROUTE,
                 TourTarget.ACCOUNTS_LIST
             ),

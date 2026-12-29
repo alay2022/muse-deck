@@ -44,7 +44,7 @@ const expectedIds = [
   "auto-invite", "generic-ai", "media", "import-export-invite",
   "roomy-ui", "schema-note",
   "accounts-projects", "folders", "project-meta", "token-info",
-  "connection-approvals", "no-vpn", "smart-approve",
+  "connection-approvals", "no-vpn", "smart-approve", "voice-call",
   "android-tour", "android-room-tab", "complete-tour",
   "open-source", "bring-your-own",
 ];
@@ -95,7 +95,8 @@ const phrases = [
   "Project labels, status & notes", "Label, status & catatan Project",
   "Token info per account", "Info token per akun",
   "No VPN/proxy toggle", "Saklar tanpa VPN/proxy",
-  "Smart auto-approve (DWYOR)", "Auto-approve smart (DWYOR)",
+  "Auto-approve ALL is now the default (DWYOR)", "Auto-approve ALL sekarang bawaan (DWYOR)",
+  "Voice call, TCP-only (UDP blocked)", "Panggilan suara, hanya TCP (UDP diblokir)",
   "Android: Room tab", "Android: tab Room",
   "A complete tour", "Panduan yang lengkap",
   "Open source, free, bring your own", "Open source, gratis, bawa sendiri",

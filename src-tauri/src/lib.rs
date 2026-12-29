@@ -455,8 +455,9 @@ struct Snapshot {
     /// Recent app events, oldest first, capped at 200. Machine
     /// labels only in detail — never names/e-mails/paths/hosts.
     activity: Vec<store::ActivityEntry>,
-    /// Auto-approve cards waiting for a trust decision, oldest
-    /// first. Empty unless an account has auto-approve on.
+    /// Auto-approve cards waiting in the decision inbox, oldest
+    /// first (legacy mode / gated leftovers; approve-ALL clicks
+    /// recognised cards instead of parking them).
     /// Account folders + projects with saved side chats, in
     /// display order (see organize.rs).
     folders: Vec<organize::AccountFolder>,
@@ -485,7 +486,7 @@ fn effective_values_changed(
         || before.geolocation != after.geolocation
         || before.latitude != after.latitude
         || before.longitude != after.longitude
-        || before.block_webrtc != after.block_webrtc
+        || before.block_voice_call != after.block_voice_call
 }
 
 /// Repair a loaded state file that is valid JSON but internally
@@ -580,9 +581,21 @@ fn current_effective(store: &Store) -> isolation::EffectiveIsolation {
 }
 
 /// Effective isolation for one account: the global values plus that
-/// account's microphone/camera decision state for muse.ai.
-fn current_effective_for(store: &Store, account_id: &str) -> isolation::EffectiveIsolation {
+/// account's microphone/camera decision state for muse.ai. Voice
+/// calls are additionally blocked while the route is not proven
+/// (fail-closed) or the app is locked: ICE-TCP media must never
+/// leave around a blocked route, and a live call drops when this
+/// flips (the page wrapper closes its peer connections).
+fn current_effective_for(
+    app: &AppHandle,
+    store: &Store,
+    account_id: &str,
+) -> isolation::EffectiveIsolation {
     let mut eff = current_effective(store);
+    let state = app.state::<AppState>();
+    if *state.locked.lock().unwrap() || !state.machine.lock().unwrap().traffic_allowed() {
+        eff.block_voice_call = true;
+    }
     eff.microphone = media::script_state(
         &store.state.media_permissions,
         account_id,
@@ -703,8 +716,8 @@ fn auto_approve_gates_open(app: &AppHandle, account_id: &str) -> bool {
 
 /// Push the on/off flag into one account page (toggle/trust
 /// change, page load). The webview is never recreated; the page
-/// script re-scans immediately so a waiting trusted card
-/// proceeds without a reload.
+/// script re-scans immediately so a waiting card proceeds
+/// without a reload.
 fn refresh_auto_approve(app: &AppHandle, account_id: &str) {
     let enabled = {
         let state = app.state::<AppState>();
@@ -751,22 +764,39 @@ fn clear_auto_approve_state(app: &AppHandle) {
 /// the page confirms back over the signal channel and only then
 /// does the click enter the log.
 fn eval_auto_approve_click(app: &AppHandle, card: &autoapprove::PendingCard) {
+    // The card alone does not say which mode approved it: read
+    // the account's live config. Approve-ALL skips the page-side
+    // checkout/destructive/rank/read-only guards (DWYOR); a
+    // missing account fails back to the guarded legacy script.
+    let approve_all = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().unwrap();
+        store
+            .state
+            .accounts
+            .iter()
+            .find(|a| a.id == card.account_id)
+            .map(|a| a.auto_approve.approve_all)
+            .unwrap_or(false)
+    };
     if let Some(webview) = app.get_webview(&account_label(&card.account_id)) {
         let _ = webview.eval(autoapprove::click_script(
             &card.fingerprint,
             &card.summary,
             test_home_active(),
-            matches!(
-                card.category.as_deref(),
-                Some("open-site") | Some("download") | Some("connector-read")
-            ),
+            !approve_all
+                && matches!(
+                    card.category.as_deref(),
+                    Some("open-site") | Some("download") | Some("connector-read")
+                ),
+            approve_all,
         ));
     }
 }
 
-/// Re-evaluate one account's pending cards after a trust change:
-/// cards that just became trusted (and are not money cards)
-/// click now; the rest stay in the inbox.
+/// Re-evaluate one account's pending cards after a toggle/trust
+/// change: cards the current mode approves click now (in
+/// approve-ALL, all of them); the rest stay in the inbox.
 fn reevaluate_pending_auto_approve(app: &AppHandle, account_id: &str) {
     if !auto_approve_gates_open(app, account_id) {
         return;
@@ -992,6 +1022,10 @@ fn snapshot(app: &AppHandle) -> Snapshot {
     let now = now_secs();
     let new_chat_tracking = state.new_chat_tracking.lock().unwrap().clone();
     let store = state.store.lock().unwrap();
+    let mut effective_isolation = current_effective(&store);
+    if locked || matches!(phase, Phase::Connecting | Phase::Failed) {
+        effective_isolation.block_voice_call = true;
+    }
     Snapshot {
         accounts: store
             .state
@@ -1044,7 +1078,7 @@ fn snapshot(app: &AppHandle) -> Snapshot {
         theme: store.state.theme.clone(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         isolation: store.state.isolation.clone(),
-        effective_isolation: current_effective(&store),
+        effective_isolation,
         zoom: store.state.zoom,
         check_updates: store.state.check_updates,
         close_to_tray: store.state.close_to_tray,
@@ -1516,7 +1550,7 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
         (
             format!(
                 "{}{}{}{}{}",
-                isolation::init_script(&current_effective_for(&store, &account.id)),
+                isolation::init_script(&current_effective_for(app, &store, &account.id)),
                 autofill::init_script(
                     account.email.as_deref(),
                     account.email_autofill,
@@ -1706,7 +1740,11 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
                 let store = state.store.lock().unwrap();
                 format!(
                     "{}{}{}",
-                    isolation::init_script(&current_effective_for(&store, &popup_account.id)),
+                    isolation::init_script(&current_effective_for(
+                        &app_popup,
+                        &store,
+                        &popup_account.id
+                    )),
                     autofill::init_script(
                         popup_account.email.as_deref(),
                         popup_account.email_autofill,
@@ -1863,14 +1901,15 @@ fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), Stri
         })
         .on_page_load(move |webview, payload| {
             if matches!(payload.event(), PageLoadEvent::Finished) {
-                // Self-heal isolation: a page that booted on a stale
-                // stored config (previous VPN profile) gets the
-                // current config + one controlled reload, instead of
-                // reporting the old timezone for the whole session.
+                // Authoritative isolation reassert: boot always
+                // uses the embedded config (stored envelopes are
+                // ignored, replay-proof), so push the current
+                // config live after every load instead of letting
+                // a stale embedded timezone stand for the session.
                 {
                     let state = app_load.state::<AppState>();
                     let store = state.store.lock().unwrap();
-                    let eff = current_effective_for(&store, &account_id);
+                    let eff = current_effective_for(&app_load, &store, &account_id);
                     drop(store);
                     let _ = webview.eval(isolation::reassert_script(&eff));
                 }
@@ -2065,8 +2104,8 @@ fn show_active_account_webview(app: &AppHandle) {
 /// Push the current effective isolation config into every existing
 /// account page and (optionally) reload them so the new timezone /
 /// language / geolocation values apply. Webviews are never recreated
-/// for this; the init script reads the updated config from
-/// localStorage on reload.
+/// for this; boot uses the embedded config and the reassert after
+/// load re-pushes the current config live.
 fn refresh_isolation(app: &AppHandle, reload: bool) {
     refresh_isolation_for(app, reload, None);
 }
@@ -2091,13 +2130,12 @@ fn refresh_isolation_for(app: &AppHandle, reload: bool, only_labels: Option<&[St
                     .unwrap_or(true)
             })
             .map(|account| {
-                let eff = current_effective_for(&store, &account.id);
+                let eff = current_effective_for(app, &store, &account.id);
                 (
                     account.id.clone(),
-                    // Reload rides inside the same eval as the config
-                    // write; a separate native reload races it and
-                    // the page can reboot on the previous profile's
-                    // timezone (v0.3.6 field bug).
+                    // Reload rides inside the same eval as the live
+                    // apply; boot then uses the embedded config and
+                    // the post-load reassert pushes current values.
                     if reload && traffic_allowed {
                         isolation::update_and_reload_script(&eff)
                     } else {
@@ -3080,6 +3118,11 @@ fn request_route_decided_if(
     };
     let (generation, pref) = decided?;
     emit_state(&app);
+    // Route is switching (phase Connecting, forwarder Blocked):
+    // push the voice-blocked config now so live calls close
+    // before the tunnel moves, not after it drops. The success
+    // path refreshes again with reload once the route is proven.
+    refresh_isolation(&app, false);
     if pref.is_direct() {
         // Direct is the explicit escape hatch ("no VPN/proxy
         // mode", Use Direct): it must not queue behind a stuck
@@ -5789,10 +5832,13 @@ async fn set_account_pinned(
     Ok(snapshot(&app))
 }
 
-/// Turn auto-approve on/off for one account. Default off.
-/// First enable requires `acknowledge_warning` (the shell shows
-/// the honest warning first); the backend refuses without it, so
-/// no other path can switch clicking on silently.
+/// Turn auto-approve on/off for one account. On by default in
+/// approve-ALL mode (DWYOR); turning it on manually always
+/// selects ALL (there is no narrower UI mode any more), and the
+/// first manual enable requires `acknowledge_warning` (the
+/// shell shows the DWYOR warning first) — the backend refuses
+/// without it. `smart` is a legacy parameter, accepted and
+/// stored, but no UI sends it.
 #[tauri::command]
 async fn set_auto_approve(
     app: AppHandle,
@@ -5817,6 +5863,9 @@ async fn set_auto_approve(
             account.auto_approve.warned = true;
         }
         account.auto_approve.enabled = enabled;
+        if enabled {
+            account.auto_approve.approve_all = true;
+        }
         if let Some(smart) = smart {
             account.auto_approve.smart = smart && enabled;
         }
@@ -5837,8 +5886,9 @@ async fn set_auto_approve(
 }
 
 /// Add one trust entry (site / category / chat) for an account,
-/// e.g. from a decision-inbox card. Waiting cards that just
-/// became trusted click immediately; money cards never do.
+/// e.g. from a decision-inbox card. Legacy path only — in
+/// approve-ALL mode no trust entry is needed. Waiting cards the
+/// current mode approves click immediately.
 #[tauri::command]
 async fn trust_auto_approve(
     app: AppHandle,
@@ -6675,6 +6725,8 @@ fn lock_app(app: &AppHandle) {
     state.forwarder.set_mode(Upstream::Blocked);
     hide_account_webviews(app);
     close_auth_popups(app);
+    // Voice-blocked config closes any live call at lock time.
+    refresh_isolation(app, false);
     emit_state(app);
 }
 
@@ -7095,10 +7147,10 @@ async fn open_leak_test(app: AppHandle) -> Result<Snapshot, String> {
     webview
         .navigate(Url::parse(&url).map_err(|e| e.to_string())?)
         .map_err(|e| format!("Could not open the leak test: {e}"))?;
-    // The isolation config lives in per-origin localStorage, and the
-    // leak page is a fresh loopback origin that has never received it.
-    // Push the current config into the page and reload once so the
-    // values it measures are the ones muse.ai would see.
+    // The leak page is a fresh loopback origin; push the current
+    // config into the page live and reload once (boot embedded +
+    // post-load reassert) so the values it measures are the ones
+    // muse.ai would see.
     {
         let app_thread = app.clone();
         std::thread::spawn(move || {
@@ -7109,7 +7161,7 @@ async fn open_leak_test(app: AppHandle) -> Result<Snapshot, String> {
             }
             let script = {
                 let store = state.store.lock().unwrap();
-                isolation::update_script(&current_effective_for(&store, &active_id))
+                isolation::update_script(&current_effective_for(&app_thread, &store, &active_id))
             };
             if let Some(webview) = app_thread.get_webview(&account_label(&active_id)) {
                 let on_leak_page = webview.url().map(|u| u.path() == "/leak").unwrap_or(false);
@@ -7444,6 +7496,11 @@ fn handle_route_drop(app: &AppHandle, reason: &str, generation: u64) {
         }
         Drop::Handled
     });
+    if outcome.is_some() {
+        // Voice-blocked config closes live calls on the drop;
+        // media must not keep flowing around the blocked route.
+        refresh_isolation(app, false);
+    }
     if let Some(mut tunnel) = taken_engine {
         tunnel.stop();
     }

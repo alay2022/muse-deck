@@ -69,10 +69,10 @@ fun onboardingStage(
 
 /** Jumlah langkah tour onboarding (termasuk Project, room/
  *  Supabase, dan sisa token). */
-const val TOUR_STEP_COUNT = 9
+const val TOUR_STEP_COUNT = 10
 
 /** Jumlah langkah tour "Yang baru". */
-const val WHATS_NEW_STEP_COUNT = 9
+const val WHATS_NEW_STEP_COUNT = 10
 
 /**
  * Elemen nyata yang ditunjuk tiap langkah tour. Pemetaan
@@ -100,6 +100,8 @@ fun firstRunTourTarget(step: Int): TourTarget = when (
     // Sisa token: info akun ada di daftar Akun.
     6 -> TourTarget.ACCOUNTS_LIST
     7 -> TourTarget.PRIVACY_VPN
+    // Panggilan suara: kartu rute di tab Privasi.
+    8 -> TourTarget.PRIVACY_ROUTE
     else -> TourTarget.SETTINGS
 }
 
@@ -120,6 +122,8 @@ fun whatsNewTourTarget(step: Int): TourTarget = when (
     // Sisa token: info akun ada di daftar Akun.
     6 -> TourTarget.ACCOUNTS_LIST
     7 -> TourTarget.PRIVACY_ROUTE
+    // Panggilan suara: kartu rute di tab Privasi.
+    8 -> TourTarget.PRIVACY_ROUTE
     else -> TourTarget.ACCOUNTS_LIST
 }
 

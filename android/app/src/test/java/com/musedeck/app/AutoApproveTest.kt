@@ -8,34 +8,176 @@ import org.junit.Test
 
 class AutoApproveTest {
 
+    /** Mode lama: percaya/smart + gerbang uang/destruktif. */
     private fun config(enabled: Boolean = true) = AutoApproveConfig(
         enabled = enabled,
+        approveAll = false,
         warned = true,
         trustedSites = listOf("example.com"),
         trustedCategories = listOf("download"),
         trustedChats = listOf("/chat/abc")
     )
 
-    private fun card(summary: String): ApprovalCard {
+    private fun card(summary: String, rank: Int = 0): ApprovalCard {
         val site = summary.split(Regex("\\s+"))
             .map { it.trim { c -> !c.isLetterOrDigit() && c != '.' && c != '-' } }
             .firstNotNullOfOrNull { sanitizeTrustSite(it) } ?: ""
-        return ApprovalCard("abc123", site, summary, rank = 0).sanitized()!!
+        return ApprovalCard("abc123", site, summary, rank = rank).sanitized()!!
     }
 
     @Test
-    fun defaultIsFullyOff() {
+    fun defaultIsOnApproveAll() {
         val config = AutoApproveConfig()
-        assertFalse(config.enabled)
+        assertTrue(config.enabled)
+        assertTrue(config.approveAll)
+        assertFalse(config.smart)
         assertFalse(config.warned)
         assertTrue(config.trustedSites.isEmpty())
         assertTrue(config.trustedCategories.isEmpty())
         assertTrue(config.trustedChats.isEmpty())
         assertEquals(
-            AutoApproveDecision.Ignore,
+            AutoApproveDecision.Click(AutoApproveMatchedBy.ALL),
             autoApproveDecide(
                 config, true,
                 card("Allow Muse to open example.com? Allow Deny"),
+                "/chat/abc"
+            )
+        )
+        assertEquals("all", AutoApproveMatchedBy.ALL.wire)
+    }
+
+    @Test
+    fun approveAllClicksEveryCardKind() {
+        val all = AutoApproveConfig()
+        val summaries = listOf(
+            // checkout / money
+            "Allow Muse to complete checkout on example.com? Pay Deny",
+            "Allow Muse to buy this item for \$12? Buy Don't buy",
+            "Izinkan Muse membayar tagihan Rp 150.000? Bayar Tolak",
+            "Allow Muse to subscribe and place the order? Order Deny",
+            // destructive
+            "Allow Muse to delete all files permanently? Delete Deny",
+            "Izinkan Muse hapus akun ini? Hapus Tolak",
+            // send / post / upload / connector write
+            "Send email via Gmail? Send Don't send",
+            "Allow Muse to post this update? Post Deny",
+            "Allow Muse to upload the photo? Upload Deny",
+            "Create a GitHub issue via connector? Create Deny",
+            "Jalankan perintah ini? Jalankan Tolak",
+            // unknown category, untrusted site/chat
+            "Allow Muse to do something entirely new? Allow Deny",
+            "Allow Muse to open unknown.example.org? Allow Deny"
+        )
+        for (summary in summaries) {
+            assertEquals(
+                summary,
+                AutoApproveDecision.Click(AutoApproveMatchedBy.ALL),
+                autoApproveDecide(all, true, card(summary), "/chat/x")
+            )
+        }
+        // Always allow only (rank 3), action ranks, and the
+        // rank-4 navigation label below Always allow too.
+        for (rank in 0..4) {
+            assertEquals(
+                "rank $rank",
+                AutoApproveDecision.Click(AutoApproveMatchedBy.ALL),
+                autoApproveDecide(
+                    all, true,
+                    card(
+                        "Always allow Muse to pay example.com? " +
+                            "Always allow Deny",
+                        rank = rank
+                    ),
+                    "/chat/x"
+                )
+            )
+        }
+    }
+
+    @Test
+    fun approveAllOffOrGatesClosedIgnores() {
+        val card = card("Allow Muse to pay example.com? Pay Deny")
+        assertEquals(
+            AutoApproveDecision.Ignore,
+            autoApproveDecide(
+                AutoApproveConfig(enabled = false), true, card, "/c"
+            )
+        )
+        assertEquals(
+            AutoApproveDecision.Ignore,
+            autoApproveDecide(
+                AutoApproveConfig(), gatesOpen = false, card, "/c"
+            )
+        )
+        // Opt-out then back on: ALL again, no trust needed.
+        val optedOut = AutoApproveConfig().copy(
+            enabled = false, smart = false
+        )
+        assertTrue(optedOut.approveAll)
+        assertEquals(
+            AutoApproveDecision.Click(AutoApproveMatchedBy.ALL),
+            autoApproveDecide(
+                optedOut.copy(enabled = true), true, card, "/c"
+            )
+        )
+    }
+
+    @Test
+    fun storedConfigDefaultsAndExplicitValues() {
+        fun stored(
+            enabled: Boolean?, approveAll: Boolean?,
+            smart: Boolean? = null, warned: Boolean? = null
+        ) = autoApproveConfigFromStored(
+            enabled, approveAll, smart, warned,
+            emptyList(), emptyList(), emptyList()
+        )
+        // Old account JSON, fields missing: default on + ALL.
+        val missing = stored(null, null)
+        assertTrue(missing.enabled)
+        assertTrue(missing.approveAll)
+        assertFalse(missing.smart)
+        assertFalse(missing.warned)
+        // Existing explicit off stays off (restart/opt-out).
+        val off = stored(false, null)
+        assertFalse(off.enabled)
+        assertTrue(off.approveAll)
+        // Existing enabled=true expands to ALL.
+        val expanded = stored(true, null)
+        assertTrue(expanded.enabled)
+        assertTrue(expanded.approveAll)
+        // Explicit legacy values are preserved.
+        val legacy = stored(true, false, smart = true, warned = true)
+        assertTrue(legacy.enabled)
+        assertFalse(legacy.approveAll)
+        assertTrue(legacy.smart)
+        assertTrue(legacy.warned)
+    }
+
+    @Test
+    fun backupImportForceOffKeepsApproveAll() {
+        val imported = AutoApproveConfig(
+            enabled = true, smart = true, warned = true,
+            trustedSites = listOf("example.com")
+        ).sanitized(forceOff = true)
+        assertFalse(imported.enabled)
+        assertFalse(imported.smart)
+        assertFalse(imported.warned)
+        assertTrue(imported.approveAll)
+        assertEquals(listOf("example.com"), imported.trustedSites)
+        assertEquals(
+            AutoApproveDecision.Ignore,
+            autoApproveDecide(
+                imported, true,
+                card("Allow Muse to pay example.com? Pay Deny"),
+                "/chat/abc"
+            )
+        )
+        // Re-enabling after import is approve ALL again.
+        assertEquals(
+            AutoApproveDecision.Click(AutoApproveMatchedBy.ALL),
+            autoApproveDecide(
+                imported.copy(enabled = true), true,
+                card("Allow Muse to pay example.com? Pay Deny"),
                 "/chat/abc"
             )
         )
@@ -72,7 +214,10 @@ class AutoApproveTest {
 
     @Test
     fun smartAutoApprovesLowRiskOnly() {
-        val smart = AutoApproveConfig(enabled = true, smart = true, warned = true)
+        val smart = AutoApproveConfig(
+            enabled = true, approveAll = false,
+            smart = true, warned = true
+        )
         assertEquals(
             AutoApproveDecision.Click(AutoApproveMatchedBy.SMART),
             autoApproveDecide(smart, true,
@@ -122,13 +267,44 @@ class AutoApproveTest {
                 "/chat/other"
             )
         )
-        val other = AutoApproveConfig(enabled = true, warned = true)
+        val other = AutoApproveConfig(
+            enabled = true, approveAll = false, warned = true
+        )
         assertEquals(
             AutoApproveDecision.Pending(checkout = false),
             autoApproveDecide(
                 other, true,
                 card("Allow Muse to open example.com? Allow Deny"),
                 "/chat/abc"
+            )
+        )
+    }
+
+    @Test
+    fun legacyGateIsRank3ExactlyNavRank4StillClicks() {
+        // Rank 3 = Always allow (hibah tetap) menunggu di inbox
+        // mode lama; rank 4 = label navigasi di bawah Always
+        // allow, bukan hibah tetap, jadi kartu terpercaya klik.
+        assertEquals(
+            AutoApproveDecision.Pending(checkout = false),
+            autoApproveDecide(
+                config(), true,
+                card(
+                    "Allow Muse to open example.com? Always allow Deny",
+                    rank = 3
+                ),
+                "/chat/other"
+            )
+        )
+        assertEquals(
+            AutoApproveDecision.Click(AutoApproveMatchedBy.SITE),
+            autoApproveDecide(
+                config(), true,
+                card(
+                    "Allow Muse to open example.com? Open Deny",
+                    rank = 4
+                ),
+                "/chat/other"
             )
         )
     }
@@ -146,7 +322,7 @@ class AutoApproveTest {
     }
 
     @Test
-    fun checkoutNeverClicksEvenWhenTrusted() {
+    fun legacyCheckoutNeverClicksEvenWhenTrusted() {
         val summaries = listOf(
             "Allow Muse to complete checkout on example.com? Allow Deny",
             "Allow Muse to buy this item on example.com? Allow Deny",
@@ -261,6 +437,14 @@ class AutoApproveTest {
             AutoApproveDecision.Pending(checkout = false),
             autoApproveDecide(config(), true, forged, "/chat/other")
         )
+        // ALL does not need the site claim at all; the click
+        // script still binds to the real card fingerprint.
+        assertEquals(
+            AutoApproveDecision.Click(AutoApproveMatchedBy.ALL),
+            autoApproveDecide(
+                AutoApproveConfig(), true, forged, "/chat/other"
+            )
+        )
     }
 
     @Test
@@ -282,6 +466,7 @@ class AutoApproveTest {
         val imported = raw.sanitized(forceOff = true)
         assertFalse(imported.enabled)
         assertFalse(imported.warned)
+        assertTrue(imported.approveAll)
         assertEquals(1, imported.trustedSites.size)
     }
 
@@ -313,6 +498,11 @@ class AutoApproveTest {
         assertEquals("", cleaned[0].chat)
         assertEquals(AUTO_APPROVE_LOG_SUMMARY_CAP, cleaned[0].summary.length)
         assertEquals("", cleaned[0].matchedBy)
+        val allEntry = AutoApproveLogEntry(
+            2L, "a1", "example.com", null, "/chat/abc",
+            "Pay example.com?", "all"
+        ).sanitized()!!
+        assertEquals("all", allEntry.matchedBy)
     }
 
     @Test
@@ -327,9 +517,35 @@ class AutoApproveTest {
         val click = autoApproveClickScript(
             "abc123", "Allow Muse to open example.com?"
         )
-        assertTrue(click.contains("isCheckout(card.text)"))
-        assertTrue(click.contains("isDestructive(card.text)"))
-        assertTrue(click.contains("readOnlyGuard && WRITE.test"))
+        assertTrue(click.contains("var approveAll = false"))
+        assertTrue(click.contains("!approveAll && isCheckout(card.text)"))
+        assertTrue(
+            click.contains("!approveAll && isDestructive(card.text)")
+        )
+        assertTrue(click.contains("!approveAll && card.rank === 3"))
+        assertTrue(
+            click.contains(
+                "!approveAll && readOnlyGuard && WRITE.test"
+            )
+        )
+        val clickAll = autoApproveClickScript(
+            "abc123", "Pay example.com?",
+            readOnlyGuard = true, approveAll = true
+        )
+        assertTrue(clickAll.contains("var approveAll = true"))
+        // Fingerprint/probe/enabled/one-click guards stay in ALL.
+        assertTrue(clickAll.contains("card.fingerprint !== target"))
+        assertTrue(clickAll.contains("card.text.indexOf(probe) < 0"))
+        assertTrue(
+            clickAll.contains(
+                "localStorage.getItem('__museDeckAutoApprove') !== '1'"
+            )
+        )
+        assertTrue(
+            clickAll.contains(
+                "if (window.__museDeckAutoApproveClicked[target]) return;"
+            )
+        )
         assertTrue(init.contains("hatch-inline-approval-card"))
         assertTrue(init.contains("ACTION_ALLOW"))
         assertTrue(
@@ -338,5 +554,23 @@ class AutoApproveTest {
         for (keyword in AUTO_APPROVE_CHECKOUT_KEYWORDS) {
             assertTrue("page script missing $keyword", init.contains(keyword))
         }
+        // Expanded action verbs EN+ID (autopost/delete/pay/...).
+        for (verb in listOf(
+            "delete", "remove", "pay", "buy", "checkout",
+            "confirm", "proceed", "yes", "run", "execute",
+            "upload", "transfer", "subscribe", "order", "book",
+            "schedule", "hapus", "bayar", "beli", "konfirmasi",
+            "lanjut", "ya", "jalankan", "unggah",
+            "berlangganan", "pesan"
+        )) {
+            assertTrue(
+                "ACTION_ALLOW missing $verb",
+                init.contains("|$verb|") || init.contains("|$verb)")
+            )
+        }
+        // Marked combined card relaxed; unmarked stays strict.
+        assertTrue(init.contains("if (rootDenies < 1) continue;"))
+        assertFalse(init.contains("rootAllows"))
+        assertTrue(init.contains("if (!container || denyCount !== 1)"))
     }
 }

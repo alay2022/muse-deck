@@ -43,7 +43,7 @@ for (const id of [
   "add-account", "tidy-accounts", "account-search", "account-sort",
   "bulk-sleep", "bulk-wake", "vpn-switch", "profile-select",
   "import-profile", "manual-apply", "alt-add", "ssh-add",
-  "iso-tz-mode", "iso-lang-mode", "iso-geo", "iso-webrtc",
+  "iso-tz-mode", "iso-lang-mode", "iso-geo", "iso-voice-block",
   "leak-test", "clean-up", "backup-export", "backup-import",
   "lock-set", "download-dir-pick", "set-ui-language", "take-tour",
   "drawer-toggle", "nav-back", "nav-forward", "nav-home",

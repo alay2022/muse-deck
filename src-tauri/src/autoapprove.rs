@@ -1,14 +1,18 @@
 //! Per-account auto-approve for muse.ai approval cards.
 //!
-//! Off by default for every account. When the user turns it on for
-//! one account (after an explicit warning), an approval card — a
-//! visible Allow + Deny button pair inside one card container — is
-//! clicked only when the site named on the card, the action
-//! category derived from the card text, or the current chat is on
-//! that account's trust list. Unknown cards are never clicked;
-//! they surface in the decision inbox with one-tap trust buttons.
-//! Checkout / purchase / payment / order / price cards are never
-//! auto-clicked, even when trusted (see `is_checkout_text`).
+//! On by default for every account, in approve-ALL mode (owner
+//! decision, DWYOR): every recognised approval card is clicked,
+//! including send/post/upload, connector writes, delete and
+//! other destructive actions, payment/checkout/order cards, and
+//! Always allow when nothing narrower is offered. No trust list
+//! is needed. The user can turn it off per account at any time
+//! (account sheet); an explicitly stored off stays off, and a
+//! backup import still forces it off until the user turns it on
+//! again past the first-enable warning. The legacy trusted-only
+//! path (site/category/chat trust + smart tier, money and
+//! destructive cards gated, Always allow gated) remains only
+//! for a stored config with `approve_all = false`; nothing in
+//! the UI selects it any more.
 //!
 //! Trust decisions live here in Rust, never in the page: the init
 //! script only detects cards and reports them over the same
@@ -18,19 +22,21 @@
 //! config pushed into the page is the on/off flag, so the script
 //! stays silent while the feature is off; a page that forges the
 //! flag or a card report gains nothing, because Rust re-checks
-//! enabled/locked/route/sleeping, re-derives the category and the
-//! checkout verdict from the reported card text, and the click
-//! script it evals back re-finds the exact card by fingerprint,
-//! re-verifies the visible pair, the reported text, and the
-//! checkout guard before clicking Allow exactly once.
+//! enabled/locked/route/sleeping and the click script it evals
+//! back re-finds the exact card by fingerprint, re-verifies the
+//! visible pair and the reported text (plus, in legacy mode
+//! only, the checkout/destructive/rank guards) before clicking
+//! Allow exactly once. Every confirmed click is logged.
 //!
-//! Detection is heuristic — muse.ai exposes no approval API. Cards
-//! Muse marks as approval cards are recognised wherever they sit
-//! (connector cards live inline in the transcript and may label
-//! buttons with the action, e.g. Send / Don't send); unmarked
-//! pairs need explicit approval wording. A
-//! card that does not match the pair/container/context rules is
-//! simply left for the user, which is the safe failure mode.
+//! Detection is heuristic — muse.ai exposes no approval API.
+//! Cards Muse marks as approval cards are recognised wherever
+//! they sit (connector cards live inline in the transcript and
+//! may label buttons with the action, e.g. Send / Don't send,
+//! Pay / Cancel, Delete / Keep); a combined marked card (several
+//! items under one root) approves its lowest-rank item first and
+//! re-reports when its text changes. Unmarked pairs still need
+//! explicit approval wording. A card that does not match the
+//! pair/container/context rules is simply left for the user.
 
 use serde::{Deserialize, Serialize};
 use tauri::Url;
@@ -173,10 +179,11 @@ const CATEGORY_RULES: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Words that make a card a money card. A card containing any of
-/// these (English or Indonesian) is never auto-clicked, trusted
-/// or not. Keep in sync with `AutoApprove.kt` and the page
-/// script's copy (defense in depth at click time).
+/// Words that make a card a money card. In legacy trusted-only
+/// mode a card containing any of these (English or Indonesian)
+/// is never auto-clicked, trusted or not; in approve-ALL mode
+/// money cards are clicked like everything else (DWYOR). Keep in
+/// sync with `AutoApprove.kt` and the page script's copy.
 pub const CHECKOUT_KEYWORDS: &[&str] = &[
     // English
     "checkout",
@@ -243,35 +250,68 @@ pub const CHECKOUT_KEYWORDS: &[&str] = &[
 ];
 
 /// Per-account auto-approve settings, stored on the account.
-/// Everything defaults to off/empty: a state file written before
-/// this feature, or a fresh account, can never auto-click.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// The default is ON in approve-ALL mode (owner decision,
+/// DWYOR): a fresh account, and a state file written before this
+/// feature, auto-approve every recognised card. An explicitly
+/// stored `enabled = false` is an opt-out and stays off; an
+/// explicitly stored `enabled = true` expands to ALL because a
+/// missing `approveAll` field also defaults to true.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AutoApproveConfig {
     pub enabled: bool,
-    /// Smart mode (opt-in, default off): low-risk cards (open a
-    /// site, download) auto-approve without a trust entry, so the
-    /// user need not babysit. Destructive and money cards always
-    /// gate; external sends/posts/uploads still need trust. DWYOR.
+    /// Approve-ALL mode: every recognised card clicks, including
+    /// checkout/payment, destructive, unknown, and Always allow
+    /// (rank 3). Serde-defaults to true so old state files (no
+    /// field) expand to ALL; only an explicit stored false keeps
+    /// the legacy trusted-only path.
+    #[serde(default = "default_true")]
+    pub approve_all: bool,
+    /// Smart mode (legacy, no UI): low-risk cards (open a site,
+    /// download) auto-approve without a trust entry. Only read
+    /// on the legacy `approve_all = false` path.
     pub smart: bool,
-    /// The first-enable warning was shown and accepted. Enabling
-    /// without it is refused by the command layer.
+    /// The first-enable warning was shown and accepted. Turning
+    /// it on manually without it is refused by the command
+    /// layer. (The default-on state never went through a manual
+    /// enable, so this can be false while enabled.)
     pub warned: bool,
     pub trusted_sites: Vec<String>,
     pub trusted_categories: Vec<String>,
     pub trusted_chats: Vec<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AutoApproveConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            approve_all: true,
+            smart: false,
+            warned: false,
+            trusted_sites: Vec::new(),
+            trusted_categories: Vec::new(),
+            trusted_chats: Vec::new(),
+        }
+    }
+}
+
 impl AutoApproveConfig {
     /// Repair a loaded/imported config: valid entries only,
     /// deduplicated, capped. `force_off` is for backup import —
     /// a crafted backup must not switch clicking on; the trust
-    /// lists survive (inert until the user enables + warns).
+    /// lists survive (inert until the user enables + warns), and
+    /// `approve_all` returns to the mode default (true), inert
+    /// while off, so a manual re-enable is ALL again.
     pub fn sanitized(mut self, force_off: bool) -> Self {
         if force_off {
             self.enabled = false;
             self.smart = false;
             self.warned = false;
+            self.approve_all = true;
         }
         self.trusted_sites = sanitize_list(self.trusted_sites, sanitize_site);
         self.trusted_categories = sanitize_list(self.trusted_categories, |raw| {
@@ -404,9 +444,10 @@ pub struct CardReport {
     pub site: String,
     #[serde(default)]
     pub summary: String,
-    /// Button rank from the finder: 3 = Always allow (standing
-    /// grant), never auto-clicked. Default 3 (fail-safe) when a
-    /// report omits it.
+    /// Button rank from the finder: 0 Allow once, 1 Allow,
+    /// 2 action label, 3 Always allow (standing grant),
+    /// 4 navigation-ish action (View/Read/Open/Check) ranked
+    /// below Always allow. Default 3 when a report omits it.
     #[serde(default = "default_rank")]
     pub rank: u8,
 }
@@ -768,8 +809,9 @@ pub fn category_for(text: &str, names_site: bool) -> Option<&'static str> {
 
 /// Money-card guard: checkout/purchase/payment/order/price
 /// wording in English or Indonesian, or a currency amount.
-/// Checked before trust, so a trusted site/category/chat can
-/// never auto-click a money card.
+/// Legacy path only: checked before trust, so a trusted
+/// site/category/chat can never auto-click a money card there.
+/// Approve-ALL clicks money cards deliberately (DWYOR).
 pub fn is_checkout_text(text: &str) -> bool {
     // Phrases that contain a keyword without meaning money.
     let lower = text
@@ -832,8 +874,9 @@ fn contains_word(lower: &str, needle: &str) -> bool {
     false
 }
 
-/// Destructive/irreversible keywords: always gate, even trusted
-/// or smart. EN + ID, word-boundary matched like checkout.
+/// Destructive/irreversible keywords: gate on the legacy path
+/// even when trusted or smart; clicked in approve-ALL mode.
+/// EN + ID, word-boundary matched like checkout.
 pub fn is_destructive_text(text: &str) -> bool {
     const WORDS: &[&str] = &[
         "delete",
@@ -885,6 +928,8 @@ pub enum MatchedBy {
     Category,
     Chat,
     Smart,
+    /// Approve-ALL mode: clicked because everything is approved.
+    All,
 }
 
 impl MatchedBy {
@@ -894,16 +939,17 @@ impl MatchedBy {
             MatchedBy::Category => "category",
             MatchedBy::Chat => "chat",
             MatchedBy::Smart => "smart",
+            MatchedBy::All => "all",
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
-    /// Trusted and not a money card: click Allow once.
+    /// Click Allow once (approve-ALL, or legacy trusted/smart).
     Click(MatchedBy),
-    /// Enabled but not trusted (or a money card): leave the card
-    /// alone and surface it in the decision inbox.
+    /// Legacy mode and not trusted (or a gated money/destructive/
+    /// Always-allow card): leave it and surface it in the inbox.
     Pending { checkout: bool },
     /// Feature off, or a gate (locked / route blocked / sleeping
     /// / unknown account) is closed: do nothing at all.
@@ -922,14 +968,26 @@ pub fn decide(
     if !config.enabled || !gates_open {
         return Decision::Ignore;
     }
+    // Approve-ALL (the default, DWYOR): every recognised card
+    // clicks — checkout/payment, destructive, Always allow
+    // (rank 3), unknown category, untrusted site/chat alike.
+    // The gates above (off / locked / sleeping / route blocked)
+    // are the only stops.
+    if config.approve_all {
+        return Decision::Click(MatchedBy::All);
+    }
+    // Legacy trusted-only path (explicit approve_all = false).
     if card.is_checkout() || is_destructive_text(&card.summary) {
         return Decision::Pending {
             checkout: card.is_checkout(),
         };
     }
-    // Always allow is a standing grant: never auto-clicked,
-    // smart or trusted. The card waits in the inbox.
-    if card.rank >= 3 {
+    // Legacy: Always allow (rank 3 exactly) is a standing
+    // grant, never auto-clicked smart or trusted. It waits in
+    // the inbox. Rank 4 is a navigation-ish action label
+    // (View/Read/Open/Check) ranked below Always allow so it
+    // cannot steal the click; it is not a standing grant.
+    if card.rank == 3 {
         return Decision::Pending { checkout: false };
     }
     // Site trust was granted from an open-site/download card; it
@@ -998,7 +1056,7 @@ pub struct PendingCard {
     pub chat: String,
     pub summary: String,
     pub checkout: bool,
-    /// Destructive wording: never auto-clicked, no trust offer.
+    /// Destructive wording (legacy pending card; no trust offer).
     pub destructive: bool,
     pub rank: u8,
     pub first_seen: u64,
@@ -1020,7 +1078,7 @@ pub struct LogEntry {
     pub chat: String,
     #[serde(default)]
     pub summary: String,
-    /// "site" | "category" | "chat"
+    /// "site" | "category" | "chat" | "smart" | "all"
     #[serde(default)]
     pub matched_by: String,
 }
@@ -1043,7 +1101,7 @@ impl LogEntry {
             .collect();
         if !matches!(
             self.matched_by.as_str(),
-            "site" | "category" | "chat" | "smart"
+            "site" | "category" | "chat" | "smart" | "all"
         ) {
             self.matched_by = String::new();
         }
@@ -1156,8 +1214,9 @@ const PAGE_CORE: &str = r#"
   var ALLOW_ONCE = /^(allow once|approve once|izinkan sekali|setujui sekali)\b/;
   var ALLOW = /^(allow|approve|accept|izinkan|setujui|terima)\b/;
   var ALLOW_ALWAYS = /^(always allow|always approve|selalu izinkan|selalu setujui)\b/;
-  var ACTION_ALLOW = /^(send|post|publish|share|reply|comment|create|update|edit|add|invite|join|follow|connect|grant|authorize|read|search|check|view|list|fetch|find|open|download|kirim|posting|publikasikan|bagikan|balas|komentar|buat|ubah|tambah|undang|gabung|ikuti|hubungkan|baca|cari|cek|lihat|tampilkan|buka|unduh|periksa)\b/;
-  var DENY = /^(deny|reject|decline|cancel|not now|skip|dismiss|no|don't|do not|tolak|batalkan|batal|lewati|nanti saja|tidak|jangan)\b/;
+  var ACTION_ALLOW = /^(send|post|publish|share|reply|comment|create|update|edit|add|invite|join|follow|connect|grant|authorize|read|search|check|view|list|fetch|find|open|download|delete|remove|pay|buy|checkout|confirm|proceed|yes|run|execute|upload|transfer|subscribe|order|book|schedule|kirim|posting|publikasikan|bagikan|balas|komentar|buat|ubah|tambah|undang|gabung|ikuti|hubungkan|baca|cari|cek|lihat|tampilkan|buka|unduh|periksa|hapus|bayar|beli|konfirmasi|lanjut|ya|jalankan|unggah|berlangganan|pesan)\b/;
+  var NAV_ACTION = /^(view|read|open|check|see|show|buka|lihat|baca|cek|periksa|tampilkan)\b/;
+  var DENY = /^(deny|reject|decline|cancel|not now|skip|dismiss|no|don't|do not|keep|tolak|batalkan|batal|lewati|nanti saja|tidak|jangan|pertahankan)\b/;
   var CONTEXT = /(allow|approve|permission|izinkan|setujui|persetujuan)/;
   var STRONG_CONTEXT = /(needs? (your )?approval|approval required|waiting for (your )?approval|permission|membutuhkan persetujuan|perlu persetujuan|menunggu persetujuan|meminta izin|izin untuk)/;
   var MARKER = '[data-testid="hatch-inline-approval-card"]';
@@ -1195,7 +1254,14 @@ const PAGE_CORE: &str = r#"
 
   function fingerprint(text) {
     var h1 = 0x811c9dc5, h2 = 0x01000193;
-    var s = text.toLowerCase().replace(/[0-9]+/g, '#') + '|' + location.pathname;
+    // Mask only volatile numbers (clock times, long ids /
+    // timestamps). Short numbers are meaning: a combined card
+    // going from 3 items to 2, or a repeat card for order 124
+    // after order 123, must not share the clicked fingerprint
+    // and stall forever.
+    var s = text.toLowerCase()
+      .replace(/[0-9]{1,2}:[0-9]{2}(:[0-9]{2})?/g, '#time')
+      .replace(/[0-9]{6,}/g, '#') + '|' + location.pathname;
     for (var i = 0; i < s.length; i++) {
       var c = s.charCodeAt(i);
       h1 = Math.imul(h1 ^ c, 0x01000193);
@@ -1232,16 +1298,46 @@ const PAGE_CORE: &str = r#"
   }
 
   // Least privilege first: Allow once beats plain Allow, which
-  // beats an action label (Send, Post, ...), which beats
-  // Always allow (a standing grant, only when nothing narrower
-  // is offered). -1 = not an approval button at all.
+  // beats an action label (Send, Post, Delete, Pay, ...), which
+  // beats Always allow (a standing grant, only when nothing
+  // narrower is offered). Navigation-ish verbs (View, Read,
+  // Open, Check, ...) rank BELOW Always allow: they are often
+  // just "look at it" buttons sitting next to the real grant,
+  // and clicking View details instead of Always allow approves
+  // nothing and stalls the card. A pure details/more label is
+  // never an approval button. Send/Post keep rank 2.
+  // -1 = not an approval button at all.
   function allowRank(text) {
     if (!text || text.length > 40) return -1;
     if (ALLOW_ONCE.test(text)) return 0;
     if (ALLOW.test(text)) return 1;
-    if (ACTION_ALLOW.test(text)) return 2;
     if (ALLOW_ALWAYS.test(text)) return 3;
+    if (/^(details?|more|learn more|detail|selengkapnya)\b/.test(text)) {
+      return -1;
+    }
+    if (/^(view|see|show|open|read|check|lihat|buka|baca|cek|periksa|tampilkan)\s+(details?|more|detail|selengkapnya|all|semua)\b/.test(text)) {
+      return -1;
+    }
+    if (NAV_ACTION.test(text)) return 4;
+    if (ACTION_ALLOW.test(text)) return 2;
     return -1;
+  }
+
+  // Card text with one occurrence of each button label removed
+  // (the button's own occurrence, normally the last). Approval
+  // context must come from prose outside the buttons: a fake
+  // widget whose only "allow" is its Allow button label is not
+  // an approval card, while "Allow Muse to ...? Allow Deny"
+  // keeps its prose context.
+  function contextText(cardText, buttons) {
+    var lower = cardText.toLowerCase();
+    for (var i = 0; i < buttons.length; i++) {
+      var lbl = label(buttons[i]);
+      if (!lbl) continue;
+      var at = lower.lastIndexOf(lbl);
+      if (at >= 0) lower = lower.slice(0, at) + ' ' + lower.slice(at + lbl.length);
+    }
+    return lower;
   }
 
   // Find approval cards. Connector/action cards often label the
@@ -1250,8 +1346,9 @@ const PAGE_CORE: &str = r#"
   // the approval testid is trusted as a card wherever it sits;
   // an unmarked action-labelled pair, or any pair inside the
   // transcript, needs explicit approval wording in the card
-  // text. A container holding more than one Deny is a combined
-  // card whose items cannot be told apart here: left alone.
+  // text. A marked card may be combined (several items, several
+  // Deny/action buttons): the lowest-rank Allow in it wins.
+  // Unmarked containers stay strict: exactly one Deny.
   function findCards() {
     var buttons = document.querySelectorAll('button, [role="button"]');
     var cards = [];
@@ -1263,20 +1360,18 @@ const PAGE_CORE: &str = r#"
       var markedRoot = allowBtn.closest ? allowBtn.closest(MARKER) : null;
       if (markedRoot) {
         var rootButtons = markedRoot.querySelectorAll('button, [role="button"]');
-        if (rootButtons.length > 16) continue;
+        if (rootButtons.length > 32) continue;
         var rootDenies = 0;
-        var rootAllows = 0;
         for (var d = 0; d < rootButtons.length; d++) {
           if (rootButtons[d] === allowBtn || !visible(rootButtons[d])) continue;
           var denyLabel = label(rootButtons[d]);
           if (!denyLabel || denyLabel.length > 40) continue;
           if (DENY.test(denyLabel)) rootDenies++;
-          // Another allow/action button = combined multi-item
-          // card (per-item Allow + one Deny): never guess which
-          // item. Always-allow (rank 3) beside Allow once is fine.
-          else if (allowRank(denyLabel) >= 0 && allowRank(denyLabel) <= 2) rootAllows++;
+          // Other allow/action buttons are fine here: a marked
+          // combined card is approved as a whole, lowest rank
+          // first (dedupe below keeps the lowest-rank entry).
         }
-        if (rootDenies !== 1 || rootAllows > 0) continue;
+        if (rootDenies < 1) continue;
         var rootText = normalize(markedRoot.innerText || markedRoot.textContent || '');
         if (rootText.length < 10 || rootText.length > 4000) continue;
         var seenRoot = -1;
@@ -1288,7 +1383,7 @@ const PAGE_CORE: &str = r#"
           allowBtn: allowBtn,
           rank: rank,
           text: rootText,
-          fingerprint: fingerprint(rootText)
+          fingerprint: fingerprint(rootText + '|' + rootButtons.length + '|' + rootDenies)
         };
         if (seenRoot >= 0) {
           if (rank < cards[seenRoot].rank) cards[seenRoot] = rootEntry;
@@ -1300,13 +1395,14 @@ const PAGE_CORE: &str = r#"
       }
       var node = allowBtn.parentElement;
       var container = null;
+      var containerButtons = null;
       var denyCount = 0;
       for (var depth = 0; node && depth < 10; depth++) {
         if (node === document.body || node === document.documentElement) break;
         var inner = node.querySelectorAll('button, [role="button"]');
         var markedNode = node.matches && node.matches(MARKER);
         if (inner.length > 8 && !markedNode) break;
-        if (inner.length > 16) break;
+        if (inner.length > (markedNode ? 32 : 16)) break;
         var found = 0;
         for (var j = 0; j < inner.length; j++) {
           if (inner[j] === allowBtn || !visible(inner[j])) continue;
@@ -1315,6 +1411,7 @@ const PAGE_CORE: &str = r#"
         }
         if (found > 0) {
           container = node;
+          containerButtons = inner;
           denyCount = found;
           break;
         }
@@ -1323,11 +1420,11 @@ const PAGE_CORE: &str = r#"
       if (!container || denyCount !== 1) continue;
       var cardText = normalize(container.innerText || container.textContent || '');
       if (cardText.length < 10 || cardText.length > 1200) continue;
-      var lower = cardText.toLowerCase();
       var marked = !!(allowBtn.closest && allowBtn.closest(MARKER));
+      var lower = contextText(cardText, containerButtons || []);
       var strong = STRONG_CONTEXT.test(lower);
       if (!marked && !strong && !CONTEXT.test(lower)) continue;
-      if (!marked && rank === 2 && !strong) continue;
+      if (!marked && rank >= 2 && rank !== 3 && !strong) continue;
       var inLog = !!(allowBtn.closest && allowBtn.closest('[role="log"]'));
       if (inLog && !marked) continue;
       var existing = -1;
@@ -1339,7 +1436,7 @@ const PAGE_CORE: &str = r#"
         allowBtn: allowBtn,
         rank: rank,
         text: cardText,
-        fingerprint: fingerprint(cardText)
+        fingerprint: fingerprint(cardText + '|' + (containerButtons ? containerButtons.length : 0))
       };
       if (existing >= 0) {
         if (rank < cards[existing].rank) cards[existing] = entry;
@@ -1428,7 +1525,15 @@ pub fn init_script(enabled_seed: bool, allow_loopback: bool) -> String {
       }}]);
     }}
     for (var fp in present) {{
-      if (!stillPresent[fp]) queue.push(['gone', {{ fingerprint: fp }}]);
+      if (!stillPresent[fp]) {{
+        queue.push(['gone', {{ fingerprint: fp }}]);
+        // Gone means that card instance ended: forget its
+        // clicked/throttle state so an identical repeat card
+        // later is reported and clicked again instead of
+        // stalling on the old fingerprint forever.
+        delete window.__museDeckAutoApproveClicked[fp];
+        delete lastSentAt[fp];
+      }}
     }}
     present = stillPresent;
     queue.forEach(function (item, index) {{
@@ -1463,22 +1568,26 @@ pub fn update_script(enabled: bool, allow_loopback: bool) -> String {
     )
 }
 
-/// Click script eval'd by Rust after a trusted decision. It
+/// Click script eval'd by Rust after an approved decision. It
 /// re-finds the exact card by fingerprint, re-verifies the
-/// visible Allow+Deny pair, that the reported summary really is
-/// part of the card text, and the checkout + destructive guards
-/// on the full card text, then clicks Allow once and confirms
+/// visible Allow+Deny pair and that the reported summary really
+/// is part of the card text, then clicks Allow once and confirms
 /// back. A card that changed or vanished is a miss, never a
-/// guess. The destructive re-check lives here, outside
-/// `PAGE_CORE`: Rust only ever saw the 600-char summary, so
-/// destructive wording past that cap (or added after the report)
-/// must still gate at click time. Keep the word list in sync
-/// with `is_destructive_text`.
+/// guess. In legacy mode (`approve_all = false`) it also
+/// re-checks the checkout + destructive + Always-allow guards
+/// on the full card text (Rust only ever saw the summary, so
+/// wording past that cap, or added after the report, must still
+/// gate) and the read-only write guard. In approve-ALL mode
+/// those guards are skipped deliberately (DWYOR); fingerprint,
+/// probe, the enabled flag, and one-click-per-card still hold.
+/// Keep the destructive word list in sync with
+/// `is_destructive_text`.
 pub fn click_script(
     fingerprint: &str,
     summary: &str,
     allow_loopback: bool,
     read_only_guard: bool,
+    approve_all: bool,
 ) -> String {
     let loopback_check = if allow_loopback {
         " || host === '127.0.0.1' || host === 'localhost'"
@@ -1490,6 +1599,7 @@ pub fn click_script(
     let probe: String = summary.chars().take(120).collect();
     let probe_json = serde_json::to_string(&probe).unwrap_or_else(|_| "\"\"".into());
     let read_only = if read_only_guard { "true" } else { "false" };
+    let approve_all_js = if approve_all { "true" } else { "false" };
     format!(
         r#"(function () {{
   var host = location.hostname.toLowerCase();
@@ -1506,6 +1616,7 @@ pub fn click_script(
   function isDestructive(text) {{ return DESTRUCTIVE.test(text.toLowerCase()); }}
   var WRITE = /(^|[^a-z0-9])(send|post|publish|upload|share|create|update|edit|delete|remove|reply|comment|invite|add|move|rename|archive|mark|star|follow|join|connect|grant|authorize|save|write|compose|kirim|mengirim|posting|memposting|unggah|mengunggah|bagikan|membagikan|buat|membuat|ubah|mengubah|hapus|menghapus|balas|membalas|komentar|undang|mengundang|tambah|menambah|pindah|memindahkan|simpan|menyimpan|tulis|menulis|hubungkan|menghubungkan|ikuti|mengikuti|gabung|bergabung|tandai|menandai|arsipkan|mengarsipkan|sending|uploading|sharing|creating|updating|editing|replying|commenting|inviting|adding|moving|renaming|archiving|marking|following|joining|connecting|granting|authorizing|saving|writing|composing|book|booking|schedule|scheduling|forward|forwarding|merge|merging|enable|enabling|change|changing|cancel|canceling|cancelling|transfer|transferring|run|running|execute|executing|charge|charging|authorize access|grant access|jadwalkan|menjadwalkan|teruskan|meneruskan|gabungkan|mengaktifkan|aktifkan|batalkan|membatalkan|jalankan|menjalankan|eksekusi|mengakses akun|accept|accepting|close|closing|label|labeling|organise|organising|organize|organizing|submit|submitting|install|installing|respond|responding|react|reacting|pin|pinning|unpin|mute|muting|unmute|block|blocking|unblock|report|reporting|vote|voting|assign|assigning|rsvp|terima|menerima|tutup|menutup|rapikan|merapikan|ajukan|mengajukan|pasang|memasang|beri label|keluarkan|blokir|memblokir|laporkan|melaporkan|tetapkan|menetapkan|disable|disabling|export|exporting|unsubscribe|unfollow|sign in|log in|login|modify|modifying|reserve|reserving|clear|kirimkan|tambahkan|perbarui|memperbarui|matikan|ganti|mengganti)([^a-z0-9]|$)/;
   var readOnlyGuard = {read_only};
+  var approveAll = {approve_all_js};
   var target = {fp_json};
   var probe = {probe_json};
   if (window.__museDeckAutoApproveClicked[target]) return;
@@ -1515,10 +1626,12 @@ pub fn click_script(
     var card = cards[i];
     if (card.fingerprint !== target) continue;
     if (probe && card.text.indexOf(probe) < 0) break;
-    if (isCheckout(card.text)) break;
-    if (isDestructive(card.text)) break;
-    if (card.rank >= 3) break;
-    if (readOnlyGuard && WRITE.test(card.text.toLowerCase())) break;
+    if (!approveAll) {{
+      if (isCheckout(card.text)) break;
+      if (isDestructive(card.text)) break;
+      if (card.rank === 3) break;
+      if (readOnlyGuard && WRITE.test(card.text.toLowerCase())) break;
+    }}
     try {{
       if (localStorage.getItem('__museDeckAutoApprove') !== '1') break;
     }} catch (e) {{ break; }}
@@ -1540,9 +1653,12 @@ pub fn click_script(
 mod tests {
     use super::*;
 
+    /// Legacy trusted-only config (approve_all off) so the
+    /// trust/smart/gate tests below keep pinning that path.
     fn config(enabled: bool) -> AutoApproveConfig {
         AutoApproveConfig {
             enabled,
+            approve_all: false,
             smart: false,
             warned: true,
             trusted_sites: vec!["example.com".to_string()],
@@ -1575,17 +1691,173 @@ mod tests {
     }
 
     #[test]
-    fn default_is_fully_off() {
+    fn default_is_on_approve_all() {
         let config = AutoApproveConfig::default();
-        assert!(!config.enabled);
+        assert!(config.enabled);
+        assert!(config.approve_all);
+        assert!(!config.smart);
         assert!(!config.warned);
         assert!(config.trusted_sites.is_empty());
         assert!(config.trusted_categories.is_empty());
         assert!(config.trusted_chats.is_empty());
-        // Even a card that would match an (empty) trust list and
-        // open gates is ignored while off.
-        let card = card("Allow Muse to open example.com? Allow Deny");
-        assert_eq!(decide(&config, true, &card, "/chat/abc"), Decision::Ignore);
+        // Default-on clicks even an unknown card (DWYOR).
+        let card = card("Allow Muse to do something new? Allow Deny");
+        assert_eq!(
+            decide(&config, true, &card, "/chat/abc"),
+            Decision::Click(MatchedBy::All)
+        );
+        // Missing fields in old state: approveAll defaults true,
+        // a stored opt-out (enabled=false) stays off, a stored
+        // enabled=true expands to ALL, an explicit approveAll
+        // false is the only legacy switch.
+        let old_off: AutoApproveConfig =
+            serde_json::from_str(r#"{"enabled":false,"warned":true}"#).unwrap();
+        assert!(!old_off.enabled);
+        assert!(old_off.approve_all);
+        assert_eq!(decide(&old_off, true, &card, "/chat/abc"), Decision::Ignore);
+        let old_on: AutoApproveConfig =
+            serde_json::from_str(r#"{"enabled":true,"warned":true}"#).unwrap();
+        assert!(old_on.enabled && old_on.approve_all);
+        let legacy: AutoApproveConfig =
+            serde_json::from_str(r#"{"enabled":true,"approveAll":false}"#).unwrap();
+        assert!(!legacy.approve_all);
+        let empty: AutoApproveConfig = serde_json::from_str("{}").unwrap();
+        assert!(empty.enabled && empty.approve_all && !empty.smart);
+    }
+
+    #[test]
+    fn approve_all_clicks_everything_recognised() {
+        let config = AutoApproveConfig::default();
+        for summary in [
+            "Allow Muse to complete checkout on example.com, price Rp150.000? Allow Deny",
+            "Allow Muse to pay for the order? Pay Cancel",
+            "Allow Muse to delete all files? Delete Keep",
+            "Izinkan Muse menghapus semua data? Hapus Batal",
+            "Send email via Gmail to the team? Send Don't send",
+            "Post this update to Threads? Post Cancel",
+            "Upload the file to Drive? Upload Cancel",
+            "Allow Muse to use the Gmail connector to create a filter? Allow Deny",
+            "Allow Muse to do something entirely new? Allow Deny",
+            "Transfer funds to this account? Transfer Cancel",
+        ] {
+            assert_eq!(
+                decide(&config, true, &card(summary), "/chat/other"),
+                Decision::Click(MatchedBy::All),
+                "{summary}"
+            );
+        }
+        // Always allow (rank 3) clicks in ALL mode too.
+        let mut always = card("Allow Muse to open example.com? Always allow Deny");
+        always.rank = 3;
+        assert_eq!(
+            decide(&config, true, &always, "/chat/other"),
+            Decision::Click(MatchedBy::All)
+        );
+        // ...but off and closed gates still ignore everything.
+        let off = AutoApproveConfig {
+            enabled: false,
+            ..AutoApproveConfig::default()
+        };
+        assert_eq!(
+            decide(&off, true, &card("Pay now? Pay Cancel"), "/chat/x"),
+            Decision::Ignore
+        );
+        assert_eq!(
+            decide(&config, false, &card("Pay now? Pay Cancel"), "/chat/x"),
+            Decision::Ignore
+        );
+        assert_eq!(MatchedBy::All.as_str(), "all");
+    }
+
+    #[test]
+    fn adversarial_opt_out_restart_toggle_and_backup() {
+        let pay = card("Pay Rp150.000 for this order? Pay Cancel");
+        // Opt-out: stored off ignores even in ALL mode, and the
+        // opt-out survives a serialize/deserialize restart.
+        let opt_out = AutoApproveConfig {
+            enabled: false,
+            warned: true,
+            ..AutoApproveConfig::default()
+        };
+        assert_eq!(decide(&opt_out, true, &pay, "/chat/x"), Decision::Ignore);
+        let stored = serde_json::to_string(&opt_out).unwrap();
+        assert!(stored.contains(r#""enabled":false"#), "{stored}");
+        assert!(stored.contains(r#""approveAll":true"#), "{stored}");
+        let restored: AutoApproveConfig = serde_json::from_str(&stored).unwrap();
+        assert!(!restored.enabled && restored.approve_all);
+        assert_eq!(decide(&restored, true, &pay, "/chat/x"), Decision::Ignore);
+        // Restart persistence of the default: ON + ALL round-trips.
+        let stored = serde_json::to_string(&AutoApproveConfig::default()).unwrap();
+        let restored: AutoApproveConfig = serde_json::from_str(&stored).unwrap();
+        assert!(restored.enabled && restored.approve_all && !restored.smart);
+        assert_eq!(
+            decide(&restored, true, &pay, "/chat/x"),
+            Decision::Click(MatchedBy::All)
+        );
+        // Toggle race: on -> click, off -> ignore, gates closed
+        // (locked/sleeping/route) -> ignore, back on -> click.
+        // The page-side enabled-flag re-check in click_script
+        // covers a toggle landing between decision and click.
+        let mut cfg = AutoApproveConfig::default();
+        assert_eq!(
+            decide(&cfg, true, &pay, "/chat/x"),
+            Decision::Click(MatchedBy::All)
+        );
+        cfg.enabled = false;
+        assert_eq!(decide(&cfg, true, &pay, "/chat/x"), Decision::Ignore);
+        cfg.enabled = true;
+        assert_eq!(decide(&cfg, false, &pay, "/chat/x"), Decision::Ignore);
+        assert_eq!(
+            decide(&cfg, true, &pay, "/chat/x"),
+            Decision::Click(MatchedBy::All)
+        );
+        let click_all = click_script("abc123", "Pay now?", false, false, true);
+        assert!(click_all.contains("__museDeckAutoApprove') !== '1'"));
+        assert!(click_all.contains("__museDeckAutoApproveClicked[target]"));
+        // Backup import: a crafted backup claiming on+ALL+warned
+        // arrives off, unwarned, ALL inert until manual enable.
+        let crafted: AutoApproveConfig = serde_json::from_str(
+            r#"{"enabled":true,"approveAll":true,"warned":true,"smart":true}"#,
+        )
+        .unwrap();
+        let imported = crafted.sanitized(true);
+        assert!(!imported.enabled && !imported.warned && !imported.smart);
+        assert!(imported.approve_all);
+        assert_eq!(decide(&imported, true, &pay, "/chat/x"), Decision::Ignore);
+        // Legacy Always-allow-only card still gates (rank 3).
+        let mut always = card("Allow Muse to open example.com? Always allow Deny");
+        always.rank = 3;
+        assert_eq!(
+            decide(&config(true), true, &always, "/chat/x"),
+            Decision::Pending { checkout: false }
+        );
+        // Rank 4 (navigation-ish View/Read/Open/Check, ranked
+        // below Always allow) is NOT a standing grant: the
+        // legacy gate is rank 3 exactly, so a trusted rank-4
+        // card still clicks.
+        let mut nav = card("Allow Muse to open example.com? Open Deny");
+        nav.rank = 4;
+        assert_eq!(
+            decide(&config(true), true, &nav, "/chat/x"),
+            Decision::Click(MatchedBy::Site)
+        );
+        // Click script carries the same rank-3-exact gate.
+        let click_legacy = click_script("abc123", "Open example.com?", false, false, false);
+        assert!(click_legacy.contains("card.rank === 3"));
+        assert!(!click_legacy.contains("card.rank >= 3"));
+        // Log "all" entries round-trip through storage.
+        let entry = LogEntry {
+            ts: 1,
+            account_id: "a1".to_string(),
+            site: String::new(),
+            category: None,
+            chat: "/chat/x".to_string(),
+            summary: "Pay now?".to_string(),
+            matched_by: MatchedBy::All.as_str().to_string(),
+        };
+        let stored = serde_json::to_string(&entry).unwrap();
+        let restored: LogEntry = serde_json::from_str(&stored).unwrap();
+        assert_eq!(restored.sanitized().unwrap().matched_by, "all");
     }
 
     #[test]
@@ -1747,7 +2019,7 @@ mod tests {
                 "{text}"
             );
         }
-        // Smart off by default.
+        // Smart is legacy and off in the ALL default.
         assert!(!AutoApproveConfig::default().smart);
     }
 
@@ -1767,6 +2039,7 @@ mod tests {
         // not inherit this account's trust.
         let other = AutoApproveConfig {
             enabled: true,
+            approve_all: false,
             warned: true,
             ..Default::default()
         };
@@ -1791,7 +2064,7 @@ mod tests {
     }
 
     #[test]
-    fn checkout_never_clicks_even_when_trusted() {
+    fn legacy_checkout_never_clicks_even_when_trusted() {
         let config = config(true);
         for summary in [
             "Allow Muse to complete checkout on example.com? Allow Deny",
@@ -1937,6 +2210,7 @@ mod tests {
     fn sanitized_config_caps_and_force_off() {
         let raw = AutoApproveConfig {
             enabled: true,
+            approve_all: false,
             smart: true,
             warned: true,
             trusted_sites: vec![
@@ -1953,9 +2227,12 @@ mod tests {
         assert_eq!(cleaned.trusted_sites, vec!["example.com".to_string()]);
         assert_eq!(cleaned.trusted_categories, vec!["download".to_string()]);
         assert_eq!(cleaned.trusted_chats, vec!["/chat/abc".to_string()]);
-        // Backup import: clicking can never arrive switched on.
+        // Backup import: clicking can never arrive switched on;
+        // approve_all returns to the mode default (inert off).
         let imported = raw.sanitized(true);
         assert!(!imported.enabled);
+        assert!(!imported.smart);
+        assert!(imported.approve_all);
         assert!(!imported.warned);
         assert_eq!(imported.trusted_sites.len(), 1);
     }
@@ -2000,6 +2277,12 @@ mod tests {
             ..cleaned[0].clone()
         }]);
         assert_eq!(smart[0].matched_by, "smart");
+        // "all" (approve-ALL clicks) survives sanitizing too.
+        let all = sanitize_log(vec![LogEntry {
+            matched_by: "all".to_string(),
+            ..cleaned[0].clone()
+        }]);
+        assert_eq!(all[0].matched_by, "all");
     }
 
     #[test]
@@ -2059,12 +2342,29 @@ mod tests {
         let update = update_script(true, false);
         assert!(update.contains("__museDeckAutoApprove', '1'"));
         assert!(!update.contains("127.0.0.1"));
-        let click = click_script("abc123", "Allow Muse to open example.com?", false, true);
+        let click = click_script(
+            "abc123",
+            "Allow Muse to open example.com?",
+            false,
+            true,
+            false,
+        );
         assert!(click.contains("isCheckout(card.text)"));
         // Destructive wording past the 600-char summary cap must
         // still gate at click time, on the full card text.
         assert!(click.contains("isDestructive(card.text)"));
         assert!(click.contains("readOnlyGuard && WRITE.test"));
+        assert!(click.contains("var approveAll = false"));
+        assert!(click.contains("if (!approveAll)"));
+        // Approve-ALL click script: guards present but skipped,
+        // fingerprint/probe/enabled/one-click checks untouched.
+        let click_all = click_script("abc123", "Pay Rp150.000 now?", false, false, true);
+        assert!(click_all.contains("var approveAll = true"));
+        assert!(click_all.contains("if (!approveAll)"));
+        assert!(click_all.contains("card.fingerprint !== target"));
+        assert!(click_all.contains("probe && card.text.indexOf(probe) < 0"));
+        assert!(click_all.contains("__museDeckAutoApprove') !== '1'"));
+        assert!(click_all.contains("__museDeckAutoApproveClicked[target] = true"));
         assert!(click.contains("delete"));
         assert!(click.contains("hapus permanen"));
         assert!(click.contains("__museDeckAutoApproveClicked[target] = true"));

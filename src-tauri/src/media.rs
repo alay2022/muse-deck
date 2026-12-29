@@ -11,9 +11,11 @@
 //! `lib.rs` and is never written to disk.
 //!
 //! This does not weaken isolation: geolocation stays blocked by
-//! default, and `RTCPeerConnection` stays blocked in the isolation
-//! script even when the microphone is granted, so `getUserMedia`
-//! audio cannot become a WebRTC IP leak around the route.
+//! default, and the isolation script constrains
+//! `RTCPeerConnection` to ICE-TCP (UDP candidates/STUN stripped,
+//! full-block opt-out in Privacy) even when the microphone is
+//! granted, so `getUserMedia` audio cannot become a UDP IP leak
+//! around the route. Dictation and voice call share this gate.
 
 use serde::{Deserialize, Serialize};
 

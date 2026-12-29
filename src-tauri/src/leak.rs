@@ -12,7 +12,7 @@
 //! backend probe alone cannot see. It shows what
 //! a website sees: exit IP (+ approximate
 //! country from a public IP-info service), timezone/offset,
-//! language, geolocation status and WebRTC status, with a plain
+//! language, geolocation status and voice-call (WebRTC TCP-only) status, with a plain
 //! verdict against the selected VPN profile.
 //!
 //! DNS resolver identity is not tested: doing that needs a
@@ -220,7 +220,7 @@ button{margin-top:16px;padding:10px 18px;border:0;border-radius:980px;background
 <tr><td>Timezone offset</td><td id="offset">…</td></tr>
 <tr><td>Language presented</td><td id="lang">…</td></tr>
 <tr><td>Geolocation</td><td id="geo">checking…</td></tr>
-<tr><td>WebRTC</td><td id="rtc">checking…</td></tr>
+<tr><td>Voice call (WebRTC)</td><td id="rtc">checking…</td></tr>
 <tr><td>DNS</td><td>Names resolve at the route's end (forwarded unresolved through VPN/proxy). Resolver identity is not tested — that needs a third-party DNS-leak service.</td></tr>
 </table>
 <div id="verdict">Running checks…</div>
@@ -283,16 +283,22 @@ if (navigator.geolocation) {
 } else { document.getElementById('geo').textContent = 'not available'; }
 try {
   const pc = new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
-  const seen = new Set();
+  const transports = new Set();
+  const finishRtc = () => {
+    const el = document.getElementById('rtc');
+    if (transports.has('udp')) el.textContent = 'LEAK: UDP candidates exposed (' + [...transports].join(', ') + ')';
+    else if (transports.has('tcp')) el.textContent = 'TCP-only (voice call mode); no UDP candidates';
+    else el.textContent = 'no candidates gathered yet (TCP-only voice mode, or call blocked in Privacy)';
+  };
   pc.onicecandidate = e => {
-    if (e.candidate) { const m = /(\d+\.\d+\.\d+\.\d+)/.exec(e.candidate.candidate); if (m) seen.add(m[1]); }
-    else {
-      document.getElementById('rtc').textContent = seen.size ? 'candidates exposed: ' + [...seen].join(', ') : 'no candidates (blocked)';
-    }
+    if (e.candidate) {
+      const parts = e.candidate.candidate.split(/\s+/);
+      if (parts[2]) transports.add(parts[2].toLowerCase());
+    } else finishRtc();
   };
   pc.createDataChannel('x'); pc.createOffer().then(o=>pc.setLocalDescription(o));
-  setTimeout(()=>{ if (document.getElementById('rtc').textContent==='checking…') document.getElementById('rtc').textContent = seen.size ? 'candidates exposed: ' + [...seen].join(', ') : 'no candidates (blocked)'; }, 3500);
-} catch (e) { document.getElementById('rtc').textContent = 'blocked (WebRTC is not available to pages)'; }
+  setTimeout(finishRtc, 3500);
+} catch (e) { document.getElementById('rtc').textContent = 'blocked (full-block on in Privacy, or route not proven)'; }
 </script></body></html>"#;
 
 #[cfg(test)]

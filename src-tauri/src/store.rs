@@ -68,9 +68,10 @@ pub struct Account {
     /// Absent in older state files: unpinned.
     #[serde(default)]
     pub pinned: bool,
-    /// Auto-approve for muse.ai approval cards. Off by default
-    /// for every account; absent in older state files = off with
-    /// empty trust lists (see `autoapprove.rs`).
+    /// Auto-approve for muse.ai approval cards. On by default
+    /// in approve-ALL mode (DWYOR); absent in older state files
+    /// = the ALL default, a stored enabled=false stays off
+    /// (see `autoapprove.rs`).
     #[serde(default)]
     pub auto_approve: AutoApproveConfig,
     /// Folder this account is grouped under, or None for the

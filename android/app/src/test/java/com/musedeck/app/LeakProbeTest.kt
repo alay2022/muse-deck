@@ -12,6 +12,13 @@ class LeakProbeTest {
         assertTrue(html.contains("https://api.ipify.org"))
         assertTrue(html.contains("https://api6.ipify.org"))
         assertTrue(html.contains("RTCPeerConnection"))
+        // Voice probe measures candidate transports, not just
+        // whether the constructor exists.
+        assertTrue(html.contains("tcp-only"))
+        assertTrue(html.contains("transports.udp"))
+        // Zero candidates gathered is unmeasured, never tcp-only.
+        assertTrue(html.contains("candidateCount > 0"))
+        assertTrue(html.contains("transports.tcp"))
         assertTrue(html.contains("resolvedOptions().timeZone"))
         assertTrue(html.contains("MuseDeckLeakProbe.report"))
         // No cookies may ride along to the probe endpoints.
@@ -27,19 +34,24 @@ class LeakProbeTest {
         assertEquals("2001:db8::2", probe.ipv6)
         assertEquals("Asia/Singapore", probe.timeZone)
         assertEquals("en-SG", probe.language)
-        assertEquals(true, probe.rtcBlocked)
+        assertEquals(RtcProbeMode.BLOCKED, probe.rtcMode)
 
         // Missing values stay null, wrong-family IPs are dropped,
         // page-controlled tokens are sanitised.
         val sparse = parseLeakProbeReport(
-            "2001:db8::9||<script>|en SG|allowed"
+            "2001:db8::9||<script>|en SG|tcp-only"
         )!!
         assertNull(sparse.ipv4)
         assertNull(sparse.ipv6)
         assertNull(sparse.timeZone)
         assertNull(sparse.language)
-        assertEquals(false, sparse.rtcBlocked)
+        assertEquals(RtcProbeMode.TCP_ONLY, sparse.rtcMode)
 
+        // Empty rtc field (zero candidates) parses as unmeasured.
+        assertNull(
+            parseLeakProbeReport("198.51.100.2||Asia/Singapore|en-SG|")!!
+                .rtcMode
+        )
         assertNull(parseLeakProbeReport(null))
         assertNull(parseLeakProbeReport(""))
         assertNull(parseLeakProbeReport("hanya|satu"))
@@ -49,7 +61,7 @@ class LeakProbeTest {
     @Test
     fun `vonis probe webview membedakan bocor tertahan dan belum terbukti`() {
         fun probe(ipv4: String?, ipv6: String?) = WebViewLeakProbe(
-            ipv4, ipv6, "Asia/Singapore", "en-SG", rtcBlocked = true
+            ipv4, ipv6, "Asia/Singapore", "en-SG", rtcMode = RtcProbeMode.TCP_ONLY
         )
         // Real IPv4 still visible while connected: leak.
         assertEquals(

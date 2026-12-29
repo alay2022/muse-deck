@@ -3,6 +3,45 @@
 All notable changes to Muse Deck. Release downloads and checksums are on
 [GitHub Releases](https://github.com/moccalatte/muse-deck/releases).
 
+## Unreleased
+
+- **Voice call works with the VPN on (TCP-only, UDP blocked)** —
+  dictation and voice call are on by default on desktop and
+  Android. Call media is constrained to ICE-TCP: UDP candidates
+  and STUN are stripped, TURN is forced to TCP, no relay is
+  forced, and browser echo cancellation stays on so the AI does
+  not hear itself. On Windows the TCP media follows the route
+  policy; on macOS/Linux/Android it may exit direct or via the
+  tunnel depending on the route, and the media server sees the
+  IP it exits from — DWYOR. Calls only run on a proven route or
+  explicit Direct/no-VPN mode, drop when the route changes, the
+  app locks, or the account sleeps, and Privacy gains a
+  full-block toggle for anyone who wants no calls at all
+  (dictation still works). The old "Block WebRTC" default no
+  longer keeps calls blocked after upgrading.
+- **Auto-approve ALL by default (DWYOR)** — auto-approve is now
+  on by default for every account and approves every recognised
+  approval card: send/post/upload, connector writes, delete and
+  other destructive actions, payment/checkout/order, unknown
+  cards, and Always allow when nothing narrower is offered. No
+  trust list or smart tier any more; combined marked cards
+  approve item by item, and action-labelled buttons (Pay,
+  Delete, Hapus, Bayar, …) are recognised. An account you
+  turned off stays off, backup import still arrives off, the
+  first manual turn-on still requires the DWYOR warning, gates
+  (locked/sleeping/route blocked) still stop clicks, and every
+  click is logged. Opt out per account in its sheet.
+- **Hardening pass** — voice `setConfiguration` gets the same
+  STUN-drop/TURN-TCP sanitiser as the constructor, the native
+  RTC constructor is no longer recoverable through the
+  prototype chain, `getUserMedia` is locked on its prototype,
+  Android full-block latches the old page instantly, a replayed
+  signed isolation envelope cannot win at boot, "View details"
+  can no longer steal a click from Always allow, fake widgets
+  need approval wording outside their button labels, and
+  repeat/combined approval cards no longer stall on a stale
+  fingerprint.
+
 ## v0.5.2
 
 - **Auto-approve hardening** — Always allow (a standing grant)

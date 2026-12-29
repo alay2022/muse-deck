@@ -251,12 +251,14 @@ object EventNotifications {
             }
             AgentEvent.WAITING_APPROVAL -> if (id) {
                 "Halaman akun ini menunggu keputusanmu. Ketuk " +
-                    "untuk membuka akunnya; persetujuan hanya bisa " +
-                    "diklik di halaman itu sendiri."
+                    "untuk membuka akunnya dan memeriksa; " +
+                    "auto-approve ALL (DWYOR) mungkin sudah " +
+                    "mengkliknya untukmu."
             } else {
                 "This account's page is waiting for your " +
-                    "decision. Tap to open the account; approval " +
-                    "can only be tapped on that page itself."
+                    "decision. Tap to open the account and " +
+                    "check; auto-approve ALL (DWYOR) may " +
+                    "already have clicked it for you."
             }
             AgentEvent.STUCK_SUSPECTED -> if (id) {
                 "Agent bekerja lama tanpa perubahan halaman — " +
@@ -295,10 +297,10 @@ object EventNotifications {
     }
 
     /**
-     * Kartu auto-approve yang tidak diklik (tak dikenal atau kartu
-     * uang) menunggu pilihan percaya di panel keputusan. Ketuk
-     * hanya membuka akun itu; tidak ada persetujuan dari
-     * notifikasi.
+     * Kartu auto-approve yang tidak diklik di mode saat ini
+     * (mati/mode lama; mode ALL tidak pernah sampai sini)
+     * menunggu di panel keputusan. Ketuk hanya membuka akun
+     * itu; tidak ada persetujuan dari notifikasi.
      */
     fun notifyAutoApprovePending(
         context: Context,
@@ -327,21 +329,23 @@ object EventNotifications {
             },
             body = when {
                 checkout && id ->
-                    "Kartu checkout/pembayaran tidak pernah " +
-                        "di-auto-klik. Buka akunnya dan putuskan " +
-                        "di sana."
+                    "Kartu checkout/pembayaran menunggu " +
+                        "keputusanmu di mode saat ini. Buka " +
+                        "akunnya dan putuskan di sana."
                 checkout ->
-                    "Checkout/payment cards are never " +
-                        "auto-clicked. Open the account and " +
-                        "decide there."
+                    "A checkout/payment card is waiting for " +
+                        "your decision in the current mode. " +
+                        "Open the account and decide there."
                 id ->
-                    "Kartu ini belum dipercaya, jadi tidak " +
-                        "diklik. Buka kotak keputusan untuk " +
-                        "mempercayai situs/aksi/chat-nya."
+                    "Kartu ini belum di-auto-klik di mode " +
+                        "saat ini. Buka kotak keputusan untuk " +
+                        "mempercayai situs/aksi/chat-nya, atau " +
+                        "nyalakan Auto-approve ALL (DWYOR)."
                 else ->
-                    "This card is not trusted yet, so it was " +
-                        "not clicked. Open the decision inbox " +
-                        "to trust its site, action, or chat."
+                    "This card was not auto-clicked in the " +
+                        "current mode. Open the decision inbox " +
+                        "to trust its site, action, or chat, " +
+                        "or turn on Auto-approve ALL (DWYOR)."
             },
             priority = NotificationCompat.PRIORITY_HIGH,
             importance = NotificationManager.IMPORTANCE_HIGH,

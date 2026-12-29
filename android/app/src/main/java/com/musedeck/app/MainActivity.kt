@@ -399,6 +399,11 @@ class MainActivity : AppCompatActivity() {
     private var testArtifact = false
     private val isolationHandlers = mutableMapOf<WebView, ScriptHandler>()
     private val appliedIsolationScript = mutableMapOf<WebView, String>()
+    // Keadaan jalur panggilan suara terakhir yang dipasang ke
+    // halaman: transisi boleh->diblokir atau ganti rute menutup
+    // panggilan yang sedang jalan (refreshIsolation).
+    private var lastVoiceAllowed: Boolean? = null
+    private var lastVoiceRouteKey: String? = null
     private val autoApproveHandlers =
         mutableMapOf<WebView, ScriptHandler>()
     // Auto-approve: kartu menunggu pilihan percaya, kartu yang
@@ -13014,15 +13019,20 @@ class MainActivity : AppCompatActivity() {
         hubInboxNote = label(
             s(
                 "Kotak keputusan: kartu yang tidak di-auto-approve " +
-                    "menunggu di bawah daftar ini. Percaya situs/" +
-                    "aksi/chat-nya dan kartu cocok berikutnya " +
-                    "diklikkan untukmu; kartu checkout/pembayaran " +
-                    "tidak pernah di-auto-klik.",
+                    "menunggu di bawah daftar ini. Auto-approve " +
+                    "ALL nyala secara bawaan (DWYOR) dan mengklik " +
+                    "semua kartu, termasuk checkout/pembayaran; " +
+                    "kartu hanya menunggu bila auto-approve akun " +
+                    "itu mati atau mode lama. Matikan kapan saja " +
+                    "dari menu akun.",
                 "Decision inbox: cards that were not " +
-                    "auto-approved wait below this list. Trust " +
-                    "the site, action, or chat and matching cards " +
-                    "are clicked for you next time; checkout/" +
-                    "payment cards are never auto-clicked."
+                    "auto-approved wait below this list. " +
+                    "Auto-approve ALL is on by default (DWYOR) " +
+                    "and clicks every card, including checkout/" +
+                    "payment; cards only wait when that " +
+                    "account's auto-approve is off or in legacy " +
+                    "mode. Turn it off any time from the " +
+                    "account menu."
             ),
             13f, color = inkSecondary
         ).apply {
@@ -17376,10 +17386,50 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /**
+     * Panggilan suara hanya saat tunnel CONNECTED + IP terbukti
+     * berganti, atau mode Direct/no-VPN eksplisit; blokir penuh
+     * user selalu menang (voiceCallAllowed di Isolation.kt).
+     */
+    private fun currentVoiceAllowed(): Boolean = voiceCallAllowed(
+        status = vpnState.status,
+        vpnDesiredOn = store.vpnDesiredOn,
+        ipProven = ipChangeProven(lastDirectIp, vpnState.ipNow),
+        blockVoiceCall = store.isolation.blockVoiceCall
+    )
+
+    private fun closeVoiceCalls() {
+        val script =
+            "if(window.__museDeckCloseVoiceCalls)" +
+                "window.__museDeckCloseVoiceCalls();"
+        for (web in webViews.values) web.evaluateJavascript(script, null)
+        popupWebView?.evaluateJavascript(script, null)
+    }
+
+    /**
+     * Blokir penuh SEKETIKA di halaman lama: tutup panggilan
+     * hidup DAN latch wrapper supaya RTCPeerConnection baru
+     * ditolak, tanpa menunggu reload memasang script blokir
+     * (reload bisa tertahan saat rute blocked, dan halaman lama
+     * sempat membuat PC baru di celah itu). Latch hanya lepas
+     * lewat reload dengan script baru saat panggilan diizinkan
+     * lagi.
+     */
+    private fun blockVoiceCalls() {
+        val script =
+            "if(window.__museDeckBlockVoiceCalls)" +
+                "window.__museDeckBlockVoiceCalls();" +
+                "else if(window.__museDeckCloseVoiceCalls)" +
+                "window.__museDeckCloseVoiceCalls();"
+        for (web in webViews.values) web.evaluateJavascript(script, null)
+        popupWebView?.evaluateJavascript(script, null)
+    }
+
     private fun applyIsolation(web: WebView) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
-        val script = isolationScript(currentEffectiveIsolation()) +
-            ExternalLinks.initScript
+        val script = isolationScript(
+            currentEffectiveIsolation(), currentVoiceAllowed()
+        ) + ExternalLinks.initScript
         appliedIsolationScript[web] = script
         isolationHandlers.remove(web)?.remove()
         isolationHandlers[web] =
@@ -17388,8 +17438,34 @@ class MainActivity : AppCompatActivity() {
 
     /** Pasang ulang script bila nilai efektif berubah; reload bila perlu. */
     private fun refreshIsolation(reload: Boolean = false) {
-        val script = isolationScript(currentEffectiveIsolation()) +
-            ExternalLinks.initScript
+        // Tutup panggilan SEBELUM script/rute baru berlaku: rute
+        // berubah (termasuk CONNECTED->Direct yang sama-sama
+        // boleh) atau izin panggilan dicabut (rute belum terbukti,
+        // blokir penuh) tidak boleh membiarkan media lama jalan
+        // di luar rute baru. Reload sesudahnya mengikuti alur
+        // rute yang sudah ada; selagi blocked halaman dibekukan.
+        val allowed = currentVoiceAllowed()
+        val routeKey = vpnState.status.name + ":" +
+            (vpnState.profileId ?: "")
+        val wasAllowed = lastVoiceAllowed
+        val routeChanged = lastVoiceRouteKey != null &&
+            lastVoiceRouteKey != routeKey
+        if (wasAllowed == true && !allowed) {
+            // Izin dicabut (blokir penuh / rute tak terbukti):
+            // latch halaman lama sekarang juga, jangan cuma
+            // tutup panggilan hidup lalu biarkan PC baru lahir
+            // sebelum reload.
+            blockVoiceCalls()
+        } else if (wasAllowed == true && routeChanged) {
+            // Rute berubah tapi panggilan tetap boleh: tutup
+            // media lama, PC baru di rute baru silakan.
+            closeVoiceCalls()
+        }
+        lastVoiceAllowed = allowed
+        lastVoiceRouteKey = routeKey
+        val script = isolationScript(
+            currentEffectiveIsolation(), allowed
+        ) + ExternalLinks.initScript
         // Per WebView, bukan satu bendera global: WebView baru yang
         // sudah memakai script baru tidak boleh membuat akun lama
         // yang masih memakai script sebelumnya terlewat.
@@ -17472,7 +17548,17 @@ class MainActivity : AppCompatActivity() {
                 ": ${settings.langMode.name.lowercase()}" +
                 (eff.language?.let { " → $it" } ?: " → $systemWord"),
             s("Lokasi GPS: diblokir", "GPS location: blocked"),
-            s("WebRTC: diblokir", "WebRTC: blocked"),
+            if (settings.blockVoiceCall) {
+                s(
+                    "Panggilan suara: diblokir penuh (ketuk untuk nyalakan TCP-only)",
+                    "Voice call: fully blocked (tap to enable TCP-only)"
+                )
+            } else {
+                s(
+                    "Panggilan suara: TCP-only, UDP diblokir (ketuk untuk blokir penuh)",
+                    "Voice call: TCP-only, UDP blocked (tap to fully block)"
+                )
+            },
             s(
                 "Mikrofon/kamera: tanya dulu, hanya muse.ai",
                 "Microphone/camera: ask first, muse.ai only"
@@ -17489,13 +17575,27 @@ class MainActivity : AppCompatActivity() {
                     "Ini yang dilihat website, terpisah dari bahasa tampilan " +
                     "aplikasi (tab Setelan, lalu Bahasa). Timezone tersimpan di akun " +
                     "Muse diubah di settings akun. Mikrofon/kamera hanya " +
-                    "setelah dialog izin per akun; WebRTC tetap diblokir.",
+                    "setelah dialog izin per akun. Dikte dan panggilan " +
+                    "suara nyala: media panggilan hanya TCP dan UDP " +
+                    "diblokir supaya tidak bocor di luar jalur lewat UDP; " +
+                    "media TCP bisa keluar lewat tunnel atau langsung " +
+                    "tergantung rute, dan server media melihat IP asal " +
+                    "media itu — DWYOR. Panggilan hanya saat VPN " +
+                    "terbukti tersambung atau mode tanpa VPN eksplisit, " +
+                    "dan putus saat rute berubah.",
                 "Page timezone/language follow the VPN profile (Auto). " +
                     "This is what websites see, separate from the app display " +
                     "language (Settings tab, then Language). The timezone saved in your " +
                     "Muse account is changed in account settings. " +
                     "Microphone/camera only after the per-account permission " +
-                    "dialog; WebRTC stays blocked."
+                    "dialog. Dictation and voice call are on: call media " +
+                    "is TCP-only and UDP is blocked so it cannot leak " +
+                    "around the route over UDP; the TCP media may exit " +
+                    "through the tunnel or direct depending on the " +
+                    "route, and the media server sees the IP it exits " +
+                    "from — DWYOR. Calls only run while the VPN is " +
+                    "proven connected or in explicit no-VPN mode, and " +
+                    "drop when the route changes."
             ) + if (WebViewFeature.isFeatureSupported(
                     WebViewFeature.DOCUMENT_START_SCRIPT
                 )
@@ -17505,10 +17605,14 @@ class MainActivity : AppCompatActivity() {
                 s(
                     " Catatan: WebView HP ini tidak mendukung " +
                         "document-start script, jadi isolasi " +
-                        "timezone/bahasa halaman hanya best-effort.",
+                        "timezone/bahasa halaman hanya best-effort dan " +
+                        "mikrofon ditolak demi keamanan (fail-closed) " +
+                        "sampai WebView diperbarui.",
                     " Note: this phone's WebView does not support " +
                         "document-start scripts, so page timezone/" +
-                        "language isolation is best-effort only."
+                        "language isolation is best-effort only and the " +
+                        "microphone is denied for safety (fail-closed) " +
+                        "until the WebView is updated."
                 )
             },
             choices = items.toList(),
@@ -17517,6 +17621,27 @@ class MainActivity : AppCompatActivity() {
             when (which) {
                 0 -> isolationModeDialog(isTimezone = true)
                 1 -> isolationModeDialog(isTimezone = false)
+                3 -> {
+                    val nowBlocked = !store.isolation.blockVoiceCall
+                    store.isolation = store.isolation.copy(
+                        blockVoiceCall = nowBlocked
+                    )
+                    refreshIsolation(reload = true)
+                    toast(
+                        if (nowBlocked) {
+                            s(
+                                "Panggilan suara diblokir penuh. Dikte tetap bisa.",
+                                "Voice call fully blocked. Dictation still works."
+                            )
+                        } else {
+                            s(
+                                "Panggilan suara nyala TCP-only, UDP diblokir.",
+                                "Voice call on, TCP-only, UDP blocked."
+                            )
+                        }
+                    )
+                    privacyDialog()
+                }
                 4 -> toast(
                         s(
                             "Mikrofon/kamera hanya dibuka setelah dialog izin " +
@@ -17827,16 +17952,30 @@ class MainActivity : AppCompatActivity() {
                 )
                 appendLine(s("Lokasi GPS: diblokir", "GPS location: blocked"))
                 appendLine(
-                    when (probe?.rtcBlocked) {
-                        true -> s(
-                            "WebRTC: diblokir (terukur di WebView)",
-                            "WebRTC: blocked (measured in the WebView)"
+                    when (probe?.rtcMode) {
+                        RtcProbeMode.BLOCKED -> s(
+                            "Panggilan suara: diblokir (terukur di WebView)",
+                            "Voice call: blocked (measured in the WebView)"
                         )
-                        false -> s(
-                            "⚠ WebRTC: tidak diblokir di WebView!",
-                            "⚠ WebRTC: not blocked in the WebView!"
+                        RtcProbeMode.TCP_ONLY -> s(
+                            "Panggilan suara: TCP-only, tanpa kandidat UDP (terukur di WebView)",
+                            "Voice call: TCP-only, no UDP candidates (measured in the WebView)"
                         )
-                        null -> s("WebRTC: diblokir", "WebRTC: blocked")
+                        RtcProbeMode.UDP_LEAK -> s(
+                            "⚠ Panggilan suara: kandidat UDP bocor di WebView!",
+                            "⚠ Voice call: UDP candidates leak in the WebView!"
+                        )
+                        null -> if (currentVoiceAllowed()) {
+                            s(
+                                "Panggilan suara: TCP-only, UDP diblokir",
+                                "Voice call: TCP-only, UDP blocked"
+                            )
+                        } else {
+                            s(
+                                "Panggilan suara: diblokir (rute belum terbukti atau blokir penuh)",
+                                "Voice call: blocked (route not proven or fully blocked)"
+                            )
+                        }
                     }
                 )
                 appendLine(
@@ -18219,14 +18358,19 @@ class MainActivity : AppCompatActivity() {
         container.addView(
             label(
                 s(
-                    "Lanjutan fokus dari v0.5.0: auto-approve " +
-                        "smart sekarang menangani kartu persetujuan " +
-                        "konektor juga, dengan tier smart baca-saja. " +
+                    "Penting: auto-approve sekarang NYALA " +
+                        "secara bawaan dan approve ALL tanpa " +
+                        "pengecualian (DWYOR) — baca bagian " +
+                        "Koneksi & persetujuan di bawah, dan " +
+                        "matikan dari menu akun bila tidak mau. " +
                         "Semua dari v0.5.0 tetap ada di bawah ini.",
-                    "A focused follow-up to v0.5.0: smart " +
-                        "auto-approve now handles connector " +
-                        "approval cards too, with a read-only smart " +
-                        "tier. Everything from v0.5.0 is still below."
+                    "Important: auto-approve is now ON by " +
+                        "default and approves ALL with no " +
+                        "exceptions (DWYOR) — read the Connection " +
+                        "& approvals section below, and turn it " +
+                        "off from the account menu if you do not " +
+                        "want it. Everything from v0.5.0 is " +
+                        "still below."
                 ),
                 15f, color = inkSecondary
             )
@@ -18426,8 +18570,9 @@ class MainActivity : AppCompatActivity() {
                     "Tidurkan idle di bawah. Barisnya hanya " +
                     "ultra-compact — toggle kepadatan sudah " +
                     "dihapus. Titik radar + lonceng keputusan " +
-                    "tetap ada; persetujuan tetap hanya bisa " +
-                    "diklik di halaman Muse akun itu.",
+                    "tetap ada; auto-approve ALL (DWYOR) " +
+                    "mengklik kartu persetujuan untukmu, " +
+                    "matikan dari menu akun bila tidak mau.",
                 "This Accounts screen: title + count, sticky " +
                     "search and filter chips, PIN group then " +
                     "A–Z letters, colored avatars, route country " +
@@ -18435,33 +18580,38 @@ class MainActivity : AppCompatActivity() {
                     "Sleep idle at the bottom. Rows are " +
                     "ultra-compact only — the density toggle is " +
                     "gone. Radar dots + the decision bell stay; " +
-                    "approval can still only be tapped on that " +
-                    "Muse account page."
+                    "auto-approve ALL (DWYOR) clicks approval " +
+                    "cards for you; turn it off from the " +
+                    "account menu if you do not want that."
             )
         ),
         TourStep(
             s(
-                "Auto-approve smart (DWYOR)",
-                "Smart auto-approve (DWYOR)"
+                "Auto-approve ALL bawaan (DWYOR)",
+                "Auto-approve ALL by default (DWYOR)"
             ),
             s(
-                "Pegal mantengin kartu persetujuan? Buka " +
-                    "dialog auto-approve akun, nyalakan " +
-                    "Auto-approve lalu Mode smart: kartu " +
-                    "risiko rendah (buka situs, unduh, konektor baca-saja) " +
-                    "approve sendiri. Kartu destruktif dan " +
-                    "uang selalu menunggumu; kirim/posting/" +
-                    "unggah tetap butuh kepercayaan. Mati " +
-                    "secara bawaan, tiap klik tercatat — " +
-                    "DWYOR, risiko tanggung sendiri.",
-                "Tired of babysitting approval cards? Open " +
-                    "an account's auto-approve dialog, turn " +
-                    "on Auto-approve then Smart mode: " +
-                    "low-risk cards (open site, download, read-only connector) " +
-                    "approve themselves. Destructive and " +
-                    "money cards always wait; send/post/" +
-                    "upload still need trust. Off by " +
-                    "default, every click logged — DWYOR."
+                "Auto-approve sekarang NYALA secara bawaan " +
+                    "dan approve ALL: setiap kartu persetujuan " +
+                    "di-approve sendiri — termasuk kirim, " +
+                    "posting, unggah, tulisan konektor, " +
+                    "hapus, pembayaran/checkout, dan Always " +
+                    "allow. Setiap klik tercatat. Tidak mau? " +
+                    "Matikan kapan saja dari menu akun di " +
+                    "daftar ini, Auto-approve, lalu Matikan " +
+                    "auto-approve. Akun yang sudah kamu " +
+                    "matikan tetap mati. DWYOR, risiko " +
+                    "tanggung sendiri.",
+                "Auto-approve is now ON by default and " +
+                    "approves ALL: every approval card " +
+                    "approves itself — including send, post, " +
+                    "upload, connector writes, delete, " +
+                    "payment/checkout, and Always allow. " +
+                    "Every click is logged. Do not want it? " +
+                    "Turn it off any time from an account's " +
+                    "menu in this list, Auto-approve, then " +
+                    "Turn off auto-approve. Accounts you " +
+                    "already turned off stay off. DWYOR."
             )
         ),
         TourStep(
@@ -18538,6 +18688,33 @@ class MainActivity : AppCompatActivity() {
                     "Settings tab holds every old setting, " +
                     "including Replay the tour. This tour will " +
                     "not show again."
+            )
+        ),
+        TourStep(
+            s(
+                "Panggilan suara, hanya TCP",
+                "Voice call, TCP-only"
+            ),
+            s(
+                "Dikte dan panggilan suara bisa dipakai saat VPN " +
+                    "nyala: media panggilan hanya TCP dan UDP " +
+                    "diblokir supaya tidak bocor di luar jalur " +
+                    "lewat UDP, peredam gema tetap nyala. Media " +
+                    "TCP bisa keluar lewat tunnel atau langsung " +
+                    "tergantung rute dan server media melihat IP " +
+                    "asalnya — DWYOR. Blokir penuh ada di tab " +
+                    "Privasi, lalu Privasi / isolasi. Panggilan " +
+                    "putus saat rute berubah.",
+                "Dictation and voice call work with the VPN on: " +
+                    "call media is TCP-only and UDP is blocked " +
+                    "so it cannot leak around the route over " +
+                    "UDP, and echo cancellation stays on. The " +
+                    "TCP media may exit through the tunnel or " +
+                    "direct depending on the route and the " +
+                    "media server sees that IP — DWYOR. The " +
+                    "full-block toggle is in the Privacy tab, " +
+                    "then Privacy / isolation. A call drops " +
+                    "when the route changes."
             )
         ),
         TourStep(
@@ -18645,8 +18822,8 @@ class MainActivity : AppCompatActivity() {
         ),
         TourStep(
             s(
-                "4. Titik radar + kotak keputusan",
-                "4. Radar dots + decision inbox"
+                "4. Titik radar + auto-approve ALL",
+                "4. Radar dots + auto-approve ALL"
             ),
             s(
                 "Titik warna di tiap baris: biru agent bekerja, " +
@@ -18656,17 +18833,25 @@ class MainActivity : AppCompatActivity() {
                     "\"Perlu keputusan\" dan lonceng 🔔 " +
                     "mengumpulkan akun yang butuh kamu; ketuk " +
                     "akun untuk melompat ke halamannya. " +
-                    "Persetujuan hanya bisa diklik di halaman " +
-                    "Muse akun itu — tidak pernah dari daftar ini.",
+                    "Auto-approve ALL nyala secara bawaan " +
+                    "(DWYOR): semua kartu persetujuan, " +
+                    "termasuk kirim/posting/hapus/pembayaran/" +
+                    "checkout/Always allow, di-approve sendiri " +
+                    "dan tercatat. Matikan kapan saja dari " +
+                    "menu akun, Auto-approve.",
                 "The colored dot on each row: blue agent " +
                     "working, green done and unseen, orange " +
                     "quiet a long while (usually a long task), " +
                     "red waiting for your " +
                     "approval. The \"Needs decision\" chip and " +
                     "the 🔔 bell collect accounts that need you; " +
-                    "tap an account to jump to its page. Approval " +
-                    "can only be tapped on that Muse account " +
-                    "page — never from this list."
+                    "tap an account to jump to its page. " +
+                    "Auto-approve ALL is on by default " +
+                    "(DWYOR): every approval card, including " +
+                    "send/post/delete/payment/checkout/Always " +
+                    "allow, approves itself and is logged. " +
+                    "Turn it off any time from the account " +
+                    "menu, Auto-approve."
             )
         ),
         TourStep(
@@ -18773,7 +18958,31 @@ class MainActivity : AppCompatActivity() {
             )
         ),
         TourStep(
-            s("9. Unduhan, Setelan, lalu selesai", "9. Downloads, Settings, then done"),
+            s("9. Panggilan suara, hanya TCP", "9. Voice call, TCP-only"),
+            s(
+                "Dikte dan panggilan suara bisa dipakai saat VPN " +
+                    "nyala: media panggilan hanya TCP dan UDP " +
+                    "diblokir supaya tidak bocor di luar jalur " +
+                    "lewat UDP, peredam gema tetap nyala. Media " +
+                    "TCP bisa keluar lewat tunnel atau langsung " +
+                    "tergantung rute dan server media melihat IP " +
+                    "asalnya — DWYOR. Blokir penuh ada di tab " +
+                    "Privasi, lalu Privasi / isolasi. Panggilan " +
+                    "putus saat rute berubah.",
+                "Dictation and voice call work with the VPN on: " +
+                    "call media is TCP-only and UDP is blocked " +
+                    "so it cannot leak around the route over " +
+                    "UDP, and echo cancellation stays on. The " +
+                    "TCP media may exit through the tunnel or " +
+                    "direct depending on the route and the " +
+                    "media server sees that IP — DWYOR. The " +
+                    "full-block toggle is in the Privacy tab, " +
+                    "then Privacy / isolation. A call drops " +
+                    "when the route changes."
+            )
+        ),
+        TourStep(
+            s("10. Unduhan, Setelan, lalu selesai", "10. Downloads, Settings, then done"),
             s(
                 "Setelan > Unduhan & folder berisi daftar unduhanmu (nama + folder tujuan selalu disebut). Tab Setelan " +
                     "ini berisi semuanya: Jalur internet, " +
@@ -19167,8 +19376,10 @@ class MainActivity : AppCompatActivity() {
                 // Best-effort di WebView lama: script isolasi tetap
                 // dipasang walau terlambat (bukan document-start).
                 view.evaluateJavascript(
-                    isolationScript(currentEffectiveIsolation()) +
-                        ExternalLinks.initScript,
+                    isolationScript(
+                        currentEffectiveIsolation(),
+                        currentVoiceAllowed()
+                    ) + ExternalLinks.initScript,
                     null
                 )
             }
@@ -19407,6 +19618,29 @@ class MainActivity : AppCompatActivity() {
             request.deny()
             return
         }
+        // WebView lama tanpa document-start script: wrapper
+        // TCP-only/AEC tidak terpasang sebelum script halaman,
+        // jadi mikrofon ditolak fail-closed daripada panggilan
+        // bocor lewat UDP. Kamera tidak membuka jalur IP, tetap
+        // lewat dialog biasa.
+        if (MediaKind.AUDIO in kinds &&
+            !WebViewFeature.isFeatureSupported(
+                WebViewFeature.DOCUMENT_START_SCRIPT
+            )
+        ) {
+            request.deny()
+            toast(
+                s(
+                    "Mikrofon diblokir: WebView HP ini terlalu lama " +
+                        "untuk isolasi panggilan suara yang aman. " +
+                        "Perbarui Android System WebView, lalu coba lagi.",
+                    "Microphone blocked: this phone's WebView is too " +
+                        "old for safe voice-call isolation. Update " +
+                        "Android System WebView, then try again."
+                )
+            )
+            return
+        }
         mediaQueue.addLast(
             PendingMediaRequest(request, accountId, host, kinds, fromPopup)
         )
@@ -19487,11 +19721,19 @@ class MainActivity : AppCompatActivity() {
                 "Akun \"$accountName\" — ${pending.host} meminta akses " +
                     "$kindLower (mis. voice input). Pilihan selalu/blokir " +
                     "tersimpan untuk akun ini dan bisa dicabut di tab Privasi, lalu Privasi / isolasi. " +
-                    "WebRTC dan lokasi tetap diblokir.",
+                    "Dikte dan panggilan suara memakai mikrofon; media " +
+                    "panggilan hanya TCP dan UDP diblokir supaya tidak " +
+                    "bocor lewat UDP di luar jalur, lokasi tetap " +
+                    "diblokir. Server media melihat IP asal media TCP " +
+                    "itu (tunnel atau langsung, tergantung rute) — DWYOR.",
                 "Account \"$accountName\" — ${pending.host} is asking for " +
-                    "$kindLower access (e.g. voice input). Always/block " +
+                    "$kindLower access (e.g. dictation or voice call). Always/block " +
                     "choices are saved for this account and can be revoked " +
-                    "in Settings, then Privacy. WebRTC and location stay blocked."
+                    "in Settings, then Privacy. Call media is TCP-only " +
+                    "and UDP is blocked so it cannot leak over UDP " +
+                    "around the route; location stays blocked. The " +
+                    "media server sees the IP the TCP media exits from " +
+                    "(tunnel or direct, depending on the route) — DWYOR."
             ),
             choices = listOf(
                 s("Izinkan sekali", "Allow once"),
@@ -20232,9 +20474,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---------------- Auto-approve ----------------
-    // Mati secara bawaan, per akun, hanya yang dipercaya. Script
-    // halaman mendeteksi + melaporkan; keputusan percaya/checkout
-    // di sini (AutoApprove.kt). Kartu uang tidak pernah diklik.
+    // DWYOR: nyala + approve ALL secara bawaan per akun, tanpa
+    // pengecualian (termasuk uang/destruktif/Always allow).
+    // Script halaman mendeteksi + melaporkan; keputusan di sini
+    // (AutoApprove.kt). Mati hanya atas pilihan pengguna.
 
     private fun installAutoApproveScript(web: WebView, accountId: String) {
         if (!WebViewFeature.isFeatureSupported(
@@ -20298,12 +20541,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun evalAutoApproveClick(card: PendingApprovalCard) {
+        // Baca ulang config tersimpan saat klik dievaluasi:
+        // pengguna yang baru saja mematikan (race toggle)
+        // tidak boleh tetap kena klik dari keputusan lama.
+        val config = accounts.firstOrNull { it.id == card.accountId }
+            ?.autoApprove ?: return
+        if (!config.enabled) return
+        val approveAll = config.approveAll
         webViews[card.accountId]?.evaluateJavascript(
             autoApproveClickScript(
                 card.fingerprint, card.summary,
-                card.category in setOf(
+                readOnlyGuard = !approveAll && card.category in setOf(
                     "open-site", "download", "connector-read"
-                )
+                ),
+                approveAll = approveAll
             ),
             null
         )
@@ -20319,7 +20570,8 @@ class MainActivity : AppCompatActivity() {
             val card = iterator.next()
             if (card.accountId != account.id) continue
             val report = ApprovalCard(
-                card.fingerprint, card.site, card.summary
+                card.fingerprint, card.site, card.summary,
+                rank = card.rank
             )
             val decision = autoApproveDecide(
                 account.autoApprove, gatesOpen = true, report, card.chat
@@ -20386,6 +20638,7 @@ class MainActivity : AppCompatActivity() {
                     summary = report.summary,
                     checkout = report.isCheckout(),
                     destructive = isDestructiveText(report.summary),
+                    rank = report.rank,
                     firstSeenMs = System.currentTimeMillis()
                 )
                 when (val decision = autoApproveDecide(
@@ -20575,14 +20828,34 @@ class MainActivity : AppCompatActivity() {
             box.addView(
                 label(
                     if (card.checkout || card.destructive) {
-                        s(
-                            "Kartu uang/destruktif: tidak pernah " +
-                                "di-auto-klik. Buka akunnya dan " +
-                                "putuskan di sana.",
-                            "Money/destructive card: never " +
-                                "auto-clicked. Open the account " +
-                                "and decide there."
-                        )
+                        if (account.autoApprove.enabled &&
+                            account.autoApprove.approveAll
+                        ) {
+                            s(
+                                "Kartu uang/destruktif: Auto-approve " +
+                                    "ALL (DWYOR) nyala, kartu ini " +
+                                    "diklik saat terdeteksi lagi. " +
+                                    "Matikan di menu akun bila tidak " +
+                                    "mau.",
+                                "Money/destructive card: " +
+                                    "Auto-approve ALL (DWYOR) is " +
+                                    "on, this card is clicked when " +
+                                    "detected again. Turn it off " +
+                                    "in the account menu if you " +
+                                    "do not want that."
+                            )
+                        } else {
+                            s(
+                                "Kartu uang/destruktif belum " +
+                                    "di-auto-klik di mode saat ini. " +
+                                    "Buka akunnya dan putuskan di " +
+                                    "sana.",
+                                "Money/destructive card not " +
+                                    "auto-clicked in the current " +
+                                    "mode. Open the account and " +
+                                    "decide there."
+                            )
+                        }
                     } else {
                         s(
                             "Belum ada di daftar percaya akun ini.",
@@ -20681,57 +20954,105 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(
             label(
-                s(
-                    "Saat nyala, Allow diklikkan untukmu di akun " +
-                        "ini hanya untuk situs, jenis aksi, atau " +
-                        "chat yang kamu percaya di bawah. Kartu " +
-                        "tak dikenal menunggu di kotak keputusan. " +
-                        "Kartu checkout, pembelian, pembayaran, " +
-                        "order, dan harga tidak pernah " +
-                        "di-auto-klik.",
-                    "When on, Allow is clicked for you on this " +
-                        "account only for sites, action types, or " +
-                        "chats you trust below. Unknown cards wait " +
-                        "in the decision inbox. Checkout, " +
-                        "purchase, payment, order, and price " +
-                        "cards are never auto-clicked."
-                ),
-                14f, color = inkSecondary
+                when {
+                    config.enabled && config.approveAll -> s(
+                        "Status: Nyala — approve ALL (DWYOR)",
+                        "Status: On — approve ALL (DWYOR)"
+                    )
+                    config.enabled -> s(
+                        "Status: Nyala — mode lama (hanya yang " +
+                            "dipercaya/smart)",
+                        "Status: On — legacy mode (trusted/smart " +
+                            "only)"
+                    )
+                    else -> s(
+                        "Status: Mati — tidak ada kartu yang " +
+                            "di-auto-klik",
+                        "Status: Off — no card is auto-clicked"
+                    )
+                },
+                15f, bold = true
             )
         )
+        container.addView(
+            label(
+                s(
+                    "PERINGATAN (DWYOR): saat nyala, SEMUA kartu " +
+                        "persetujuan di akun ini di-approve " +
+                        "sendiri — termasuk kirim, posting, " +
+                        "unggah, tulisan konektor, hapus/" +
+                        "destruktif, pembayaran, checkout, order, " +
+                        "harga, dan Always allow. Tidak ada " +
+                        "pengecualian dan tidak ada peninjau " +
+                        "kedua; deteksi bisa salah baca kartu. " +
+                        "Setiap auto-klik tercatat di log di " +
+                        "bawah. Matikan kapan saja di dialog ini. " +
+                        "Jangan jalankan watcher auto-approve " +
+                        "lain di akun yang sama bersamaan.",
+                    "WARNING (DWYOR): when on, EVERY approval " +
+                        "card on this account approves itself — " +
+                        "including send, post, upload, connector " +
+                        "writes, delete/destructive, payment, " +
+                        "checkout, order, price, and Always " +
+                        "allow. No exceptions and no second " +
+                        "watcher; detection can misread a card. " +
+                        "Every auto-click is logged below. Turn " +
+                        "it off any time in this dialog. Do not " +
+                        "run another auto-approve watcher on the " +
+                        "same account at the same time."
+                ),
+                14f, color = inkSecondary
+            ).apply { setPadding(0, dp(6), 0, 0) }
+        )
         lateinit var dialog: AlertDialog
+        var suppressSwitch = false
         val switch = SwitchCompat(this).apply {
             setText(
                 s(
-                    "Auto-approve (hanya yang dipercaya)",
-                    "Auto-approve (trusted only)"
+                    "Auto-approve ALL (DWYOR)",
+                    "Auto-approve ALL (DWYOR)"
                 )
             )
             isChecked = config.enabled
             setPadding(0, dp(12), 0, dp(4))
             setOnCheckedChangeListener { _, checked ->
+                if (suppressSwitch) {
+                    return@setOnCheckedChangeListener
+                }
                 if (checked && !account.autoApprove.warned) {
                     // Nyala pertama: peringatan dulu, saklar
-                    // kembali mati sampai diterima.
+                    // kembali mati sampai diterima (tanpa
+                    // memicu listener lagi sebagai "mati").
+                    suppressSwitch = true
                     isChecked = false
+                    suppressSwitch = false
                     autoApproveWarningDialog(account) {
                         dialog.dismiss()
                         autoApproveDialog(account)
                     }
                 } else {
                     account.autoApprove = account.autoApprove
-                        .copy(enabled = checked, smart = if (checked) account.autoApprove.smart else false)
+                        .copy(
+                            enabled = checked,
+                            approveAll = true,
+                            smart = if (checked) {
+                                account.autoApprove.smart
+                            } else {
+                                false
+                            }
+                        )
                     saveAccounts()
                     if (!checked) forgetAutoApprove(account.id)
                     pushAutoApproveConfig(account)
                     toast(
                         if (checked) {
                             s(
-                                "Auto-approve nyala untuk " +
-                                    "${account.name} (hanya yang " +
-                                    "dipercaya).",
-                                "Auto-approve on for ${account.name} " +
-                                    "(trusted only)."
+                                "Auto-approve ALL nyala untuk " +
+                                    "${account.name} (DWYOR) — " +
+                                    "semua kartu akan di-approve.",
+                                "Auto-approve ALL on for " +
+                                    "${account.name} (DWYOR) — " +
+                                    "every card will be approved."
                             )
                         } else {
                             s(
@@ -20749,101 +21070,53 @@ class MainActivity : AppCompatActivity() {
             }
         }
         container.addView(switch)
-        // Smart mode DWYOR: low-risk auto, destructive/money gate.
-        container.addView(label(s(
-            "Mode smart (DWYOR): kartu risiko rendah (buka " +
-                "situs, unduh, konektor baca-saja) auto-approve. " +
-                "Kartu destruktif dan uang selalu menunggumu; " +
-                "kirim/posting/unggah/tulisan konektor butuh " +
-                "kepercayaan. Jangan jalankan watcher " +
-                "auto-approve lain di akun sama bersamaan.",
-            "Smart mode (DWYOR): low-risk cards (open site, " +
-                "download, read-only connector) auto-approve. " +
-                "Destructive and money cards always wait; " +
-                "send/post/upload/connector writes need trust. " +
-                "Do not run another auto-approve watcher on " +
-                "the same account at the same time."
-        ), 14f, color = inkSecondary))
-        container.addView(SwitchCompat(this).apply {
-            setText(s("Mode smart (DWYOR)", "Smart mode (DWYOR)"))
-            isChecked = config.smart
-            isEnabled = config.enabled
-            setPadding(0, dp(8), 0, dp(4))
-            setOnCheckedChangeListener { _, checked ->
-                if (checked && account.autoApprove.enabled &&
-                    !account.autoApprove.smart
+        if (config.enabled) {
+            container.addView(
+                smallButton(
+                    s(
+                        "Matikan auto-approve",
+                        "Turn off auto-approve"
+                    )
                 ) {
-                    // DWYOR: explicit acceptance before smart
-                    // clicks anything, same as desktop.
-                    isChecked = false
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle(s(
-                            "Nyalakan mode smart untuk " +
-                                "${account.name}? (DWYOR)",
-                            "Turn on smart mode for " +
-                                "${account.name}? (DWYOR)"
-                        ))
-                        .setMessage(s(
-                            "Kartu risiko rendah (buka situs, " +
-                                "unduh, konektor baca-saja) akan " +
-                                "di-approve sendiri tanpa daftar " +
-                                "percaya. Kartu destruktif dan " +
-                                "uang selalu menunggumu; " +
-                                "kirim/posting/unggah/tulisan " +
-                                "konektor tetap butuh kepercayaan. " +
-                                "Deteksi bisa salah baca — " +
-                                "risikonya tanggung sendiri. " +
-                                "Jangan jalankan watcher " +
-                                "auto-approve lain di akun sama " +
-                                "bersamaan.",
-                            "Low-risk cards (open site, " +
-                                "download, read-only connector) " +
-                                "will approve themselves without " +
-                                "a trust entry. Destructive and " +
-                                "money cards always wait; " +
-                                "send/post/upload/connector " +
-                                "writes still need trust. " +
-                                "Detection can misread a card — " +
-                                "the risk is yours. Do not run " +
-                                "another auto-approve watcher on " +
-                                "the same account at the same time."
-                        ))
-                        .setNegativeButton(
-                            s("Batal", "Cancel"), null
+                    account.autoApprove = account.autoApprove.copy(
+                        enabled = false, approveAll = true,
+                        smart = false
+                    )
+                    saveAccounts()
+                    forgetAutoApprove(account.id)
+                    pushAutoApproveConfig(account)
+                    toast(
+                        s(
+                            "Auto-approve mati untuk " +
+                                "${account.name}.",
+                            "Auto-approve off for ${account.name}."
                         )
-                        .setPositiveButton(
-                            s("Saya paham, nyalakan",
-                                "I understand, turn it on")
-                        ) { _, _ ->
-                            account.autoApprove =
-                                account.autoApprove.copy(smart = true)
-                            saveAccounts()
-                            isChecked = true
-                            toast(s(
-                                "Mode smart nyala untuk " +
-                                    "${account.name} (DWYOR).",
-                                "Smart mode on for " +
-                                    "${account.name} (DWYOR)."
-                            ))
-                            reevaluatePendingAutoApprove(account)
-                        }
-                        .show()
-                    return@setOnCheckedChangeListener
+                    )
+                    updateBellBadge()
+                    dialog.dismiss()
+                    autoApproveDialog(account)
+                }.apply {
+                    minHeight = dp(48)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(8) }
                 }
-                account.autoApprove = account.autoApprove.copy(
-                    smart = checked && account.autoApprove.enabled
-                )
-                saveAccounts()
-                toast(if (checked) s(
-                    "Mode smart nyala untuk ${account.name} (DWYOR).",
-                    "Smart mode on for ${account.name} (DWYOR)."
-                ) else s(
-                    "Mode smart mati untuk ${account.name}.",
-                    "Smart mode off for ${account.name}."
-                ))
-                if (checked) reevaluatePendingAutoApprove(account)
-            }
-        })
+            )
+        }
+        container.addView(
+            label(
+                s(
+                    "Daftar percaya di bawah hanya dipakai mode " +
+                        "lama; saat ALL nyala daftar ini tidak " +
+                        "menggerbangi apa pun.",
+                    "The trust lists below are only used by " +
+                        "legacy mode; while ALL is on they gate " +
+                        "nothing."
+                ),
+                13f, color = inkSecondary
+            ).apply { setPadding(0, dp(10), 0, 0) }
+        )
         fun trustSection(
             title: String,
             kind: String,
@@ -20941,6 +21214,14 @@ class MainActivity : AppCompatActivity() {
             )
             for (entry in entries.asReversed().take(20)) {
                 val matched = when (entry.matchedBy) {
+                    "all" -> s(
+                        "approve ALL (DWYOR)",
+                        "approve ALL (DWYOR)"
+                    )
+                    "smart" -> s(
+                        "mode smart (lama)",
+                        "smart mode (legacy)"
+                    )
                     "site" -> s(
                         "situs dipercaya ${entry.site}",
                         "trusted site ${entry.site}"
@@ -21012,44 +21293,45 @@ class MainActivity : AppCompatActivity() {
             )
             .setMessage(
                 s(
-                    "Muse Deck akan mengklik Allow pada kartu " +
+                    "PERINGATAN KERAS (DWYOR): Muse Deck akan " +
+                        "mengklik Allow pada SEMUA kartu " +
                         "persetujuan muse.ai untuk akun ini — " +
-                        "hanya bila situs, jenis aksi, atau " +
-                        "chat-nya ada di daftar percaya akun ini. " +
-                        "Kartu tak dikenal tidak pernah diklik; " +
-                        "kartu itu menunggu di kotak keputusan " +
-                        "untuk pilihan percaya sekali ketuk " +
-                        "darimu. Kartu checkout, pembelian, " +
-                        "pembayaran, order, dan harga tidak " +
-                        "pernah di-auto-klik, walau dipercaya.\n\n" +
-                        "Deteksi membaca kartu persetujuan di " +
-                        "halaman dan bisa salah baca — kartu yang " +
-                        "dipercaya bisa melakukan lebih dari yang " +
-                        "teksnya tunjukkan. Setiap auto-klik " +
+                        "termasuk kirim, posting, unggah, " +
+                        "tulisan konektor, hapus/destruktif, " +
+                        "pembayaran, checkout, order, harga, " +
+                        "dan Always allow. Tidak ada " +
+                        "pengecualian, tidak ada daftar percaya, " +
+                        "dan tidak ada peninjau kedua.\n\n" +
+                        "Deteksi membaca kartu di halaman dan " +
+                        "bisa salah baca — kartu bisa melakukan " +
+                        "lebih dari yang teksnya tunjukkan, " +
+                        "termasuk mengeluarkan uang atau " +
+                        "menghapus data. Setiap auto-klik " +
                         "tercatat di dialog auto-approve akun " +
-                        "ini, tempat kamu bisa meninjaunya, " +
-                        "mencabut kepercayaan, atau mematikan " +
-                        "fitur ini kapan saja. Nyalakan hanya " +
-                        "untuk akun yang risikonya kamu terima.",
-                    "Muse Deck will click Allow on muse.ai " +
-                        "approval cards for this account — only " +
-                        "when the site, action type, or chat is " +
-                        "on this account's trust list. Unknown " +
-                        "cards are never clicked; they wait in " +
-                        "the decision inbox for your one-tap " +
-                        "trust choice. Checkout, purchase, " +
-                        "payment, order, and price cards are " +
-                        "never auto-clicked, even when " +
-                        "trusted.\n\n" +
-                        "Detection reads the approval card on " +
-                        "the page and can misread it — a trusted " +
-                        "card could do more than its text " +
-                        "suggests. Every auto-click is logged in " +
-                        "this account's auto-approve dialog, " +
-                        "where you can review it, remove trust, " +
-                        "or turn this off at any time. Only turn " +
-                        "this on for an account where you accept " +
-                        "that risk."
+                        "ini, dan kamu bisa mematikannya kapan " +
+                        "saja di sana. Jangan jalankan watcher " +
+                        "auto-approve lain di akun yang sama " +
+                        "bersamaan. Nyalakan hanya untuk akun " +
+                        "yang risikonya kamu terima penuh.",
+                    "HARD WARNING (DWYOR): Muse Deck will click " +
+                        "Allow on EVERY muse.ai approval card " +
+                        "for this account — including send, " +
+                        "post, upload, connector writes, " +
+                        "delete/destructive, payment, checkout, " +
+                        "order, price, and Always allow. No " +
+                        "exceptions, no trust list, and no " +
+                        "second watcher.\n\n" +
+                        "Detection reads the card on the page " +
+                        "and can misread it — a card could do " +
+                        "more than its text suggests, including " +
+                        "spending money or deleting data. Every " +
+                        "auto-click is logged in this account's " +
+                        "auto-approve dialog, and you can turn " +
+                        "it off there at any time. Do not run " +
+                        "another auto-approve watcher on the " +
+                        "same account at the same time. Only " +
+                        "turn this on for an account where you " +
+                        "fully accept that risk."
                 )
             )
             .setPositiveButton(
@@ -21059,16 +21341,19 @@ class MainActivity : AppCompatActivity() {
                 )
             ) { _, _ ->
                 account.autoApprove = account.autoApprove.copy(
-                    enabled = true, warned = true
+                    enabled = true, approveAll = true,
+                    warned = true
                 )
                 saveAccounts()
                 pushAutoApproveConfig(account)
                 toast(
                     s(
-                        "Auto-approve nyala untuk ${account.name} " +
-                            "(hanya yang dipercaya).",
-                        "Auto-approve on for ${account.name} " +
-                            "(trusted only)."
+                        "Auto-approve ALL nyala untuk " +
+                            "${account.name} (DWYOR) — semua " +
+                            "kartu akan di-approve.",
+                        "Auto-approve ALL on for ${account.name} " +
+                            "(DWYOR) — every card will be " +
+                            "approved."
                     )
                 )
                 reevaluatePendingAutoApprove(account)
@@ -21092,10 +21377,20 @@ class MainActivity : AppCompatActivity() {
             s("Tambahkan ke layar utama", "Add to Home screen"),
             s("Email login", "Login email"),
             s("Cookie sesi", "Session cookies"),
-            if (account.autoApprove.enabled) {
-                s("Auto-approve: nyala", "Auto-approve: on")
-            } else {
-                s("Auto-approve: mati", "Auto-approve: off")
+            when {
+                account.autoApprove.enabled &&
+                    account.autoApprove.approveAll -> s(
+                    "Auto-approve: nyala — ALL (DWYOR)",
+                    "Auto-approve: on — approve ALL (DWYOR)"
+                )
+                account.autoApprove.enabled -> s(
+                    "Auto-approve: nyala — mode lama",
+                    "Auto-approve: on — legacy mode"
+                )
+                else -> s(
+                    "Auto-approve: mati",
+                    "Auto-approve: off"
+                )
             },
             if (account.sleeping) {
                 s("Bangunkan akun", "Wake account")
@@ -21135,7 +21430,14 @@ class MainActivity : AppCompatActivity() {
                     s("Lepas pin", "Unpin") -> togglePin(account)
                     s("Email login", "Login email") -> emailDialog(account)
                     s("Cookie sesi", "Session cookies") -> cookieDialog(account)
-                    s("Auto-approve: nyala", "Auto-approve: on"),
+                    s(
+                        "Auto-approve: nyala — ALL (DWYOR)",
+                        "Auto-approve: on — approve ALL (DWYOR)"
+                    ),
+                    s(
+                        "Auto-approve: nyala — mode lama",
+                        "Auto-approve: on — legacy mode"
+                    ),
                     s("Auto-approve: mati", "Auto-approve: off") ->
                         autoApproveDialog(account)
                     s("Tidurkan akun (hemat RAM)", "Sleep account (save RAM)") ->
@@ -22101,7 +22403,7 @@ class MainActivity : AppCompatActivity() {
                         "website lain, dan halaman tidak lagi " +
                         "ditahan fail-closed.\n\n" +
                         "Isolasi halaman (timezone, bahasa, " +
-                        "lokasi, WebRTC) tetap mengikuti " +
+                        "lokasi, panggilan suara) tetap mengikuti " +
                         "pengaturan Privasi — bukan otomatis " +
                         "nilai asli HP, kecuali kamu memilih " +
                         "System di Privasi.\n\n" +
@@ -22114,7 +22416,7 @@ class MainActivity : AppCompatActivity() {
                         "websites, and pages will no longer be " +
                         "held fail-closed.\n\n" +
                         "Page isolation (timezone, language, " +
-                        "location, WebRTC) still follows the " +
+                        "location, voice call) still follows the " +
                         "Privacy settings — not automatically " +
                         "the phone's real values, unless you " +
                         "chose System in Privacy.\n\n" +

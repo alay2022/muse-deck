@@ -11,17 +11,22 @@ package com.musedeck.app
  * the same isolation script and the same fail-closed intercept
  * as account pages, in the same app UID the per-app tunnel
  * covers, and reports pipe-separated fields through a bridge:
- * `ipv4|ipv6|timeZone|language|rtc` where rtc is `blocked` or
- * `allowed` and missing values are empty. Pure module: page
+ * `ipv4|ipv6|timeZone|language|rtc` where rtc is `blocked`
+ * (constructor throws), `tcp-only` (at least one candidate
+ * gathered and none UDP), `udp` (a UDP candidate was exposed
+ * — a leak), or empty (unmeasured: zero candidates gathered
+ * proves nothing and must never read as tcp-only). Pure module: page
  * HTML, parsing, and the verdict are unit-testable without a
  * device.
  */
+enum class RtcProbeMode { BLOCKED, TCP_ONLY, UDP_LEAK }
+
 data class WebViewLeakProbe(
     val ipv4: String?,
     val ipv6: String?,
     val timeZone: String?,
     val language: String?,
-    val rtcBlocked: Boolean?
+    val rtcMode: RtcProbeMode?
 )
 
 fun leakProbePageHtml(): String = """
@@ -44,8 +49,38 @@ fun leakProbePageHtml(): String = """
             return v;
           });
       }
-      var rtc = 'allowed';
-      try { new RTCPeerConnection(); } catch (e) { rtc = 'blocked'; }
+      var rtc = '';
+      var rtcDone = Promise.resolve();
+      try {
+        var pc = new RTCPeerConnection({
+          iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+        });
+        var transports = {};
+        var candidateCount = 0;
+        rtcDone = new Promise(function (resolve) {
+          var timer = setTimeout(resolve, 2500);
+          pc.onicecandidate = function (e) {
+            if (e.candidate) {
+              candidateCount++;
+              var parts = e.candidate.candidate.split(/\s+/);
+              if (parts[2]) transports[parts[2].toLowerCase()] = true;
+            } else {
+              clearTimeout(timer);
+              resolve();
+            }
+          };
+        }).then(function () {
+          // Zero candidates is unmeasured, never tcp-only:
+          // gathering may simply have failed or timed out.
+          rtc = transports.udp ? 'udp'
+            : (candidateCount > 0 && transports.tcp ? 'tcp-only' : '');
+          try { pc.close(); } catch (e) {}
+        });
+        pc.createDataChannel('x');
+        pc.createOffer().then(function (o) {
+          return pc.setLocalDescription(o);
+        }).catch(function () {});
+      } catch (e) { rtc = 'blocked'; }
       var tz = '';
       try {
         tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
@@ -54,7 +89,8 @@ fun leakProbePageHtml(): String = """
       try { lang = navigator.language || ''; } catch (e) {}
       Promise.all([
         grab('https://api.ipify.org'),
-        grab('https://api6.ipify.org')
+        grab('https://api6.ipify.org'),
+        rtcDone
       ]).then(function (ips) {
         MuseDeckLeakProbe.report(
           [ips[0], ips[1], tz, lang, rtc].join('|'));
@@ -92,9 +128,10 @@ fun parseLeakProbeReport(raw: String?): WebViewLeakProbe? {
         ipv6 = ip(parts[1], ipv6 = true),
         timeZone = token(parts[2]),
         language = token(parts[3]),
-        rtcBlocked = when (parts[4].trim()) {
-            "blocked" -> true
-            "allowed" -> false
+        rtcMode = when (parts[4].trim()) {
+            "blocked" -> RtcProbeMode.BLOCKED
+            "tcp-only" -> RtcProbeMode.TCP_ONLY
+            "udp" -> RtcProbeMode.UDP_LEAK
             else -> null
         }
     )

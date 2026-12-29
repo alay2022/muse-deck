@@ -533,14 +533,18 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   geoBlock: { en: "Block — never share", id: "Blokir — jangan pernah dibagikan" },
   geoFake: { en: "Fake — VPN city", id: "Palsu — kota VPN" },
   geoSystem: { en: "System — real location", id: "Sistem — lokasi asli" },
-  blockWebrtc: {
-    en: "Block WebRTC (stops IP leaks around the route)",
-    id: "Blokir WebRTC (mencegah IP bocor di luar jalur)",
+  blockVoiceCall: {
+    en: "Block voice call completely (dictation still works)",
+    id: "Blokir panggilan suara sepenuhnya (dikte tetap bisa)",
+  },
+  voiceCallNote: {
+    en: "Dictation and voice call are on: call media is TCP-only and UDP is blocked, so it cannot leak around the route over UDP. On Windows the TCP media follows the route policy; on macOS/Linux it may go direct, so the media server can see your real IP — DWYOR. Tick the full block above to stop calls entirely. Honest limit: an embedded frame on macOS/Linux that does not receive the isolation script keeps native WebRTC, so this is not a hard guarantee inside such frames. A call drops when the route changes, the app locks, or the account sleeps.",
+    id: "Dikte dan panggilan suara nyala: media panggilan hanya lewat TCP dan UDP diblokir, jadi tidak bisa bocor di luar jalur lewat UDP. Di Windows media TCP mengikuti kebijakan jalur; di macOS/Linux media bisa langsung, jadi server media bisa melihat IP aslimu — DWYOR. Centang blokir penuh di atas untuk menghentikan panggilan sepenuhnya. Batas jujur: frame tertanam di macOS/Linux yang tidak menerima script isolasi tetap memakai WebRTC asli, jadi ini bukan jaminan keras di dalam frame seperti itu. Panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
   },
   micCamera: { en: "Microphone & camera", id: "Mikrofon & kamera" },
   micCameraNote: {
-    en: "Pages ask first: you choose Allow once, Always allow for the account, or Block. WebRTC stays blocked either way, so voice input cannot leak your IP around the route.",
-    id: "Website minta izin dulu: kamu pilih Izinkan sekali, Selalu izinkan untuk akun ini, atau Blokir. WebRTC tetap diblokir, jadi input suara tidak bisa membocorkan IP-mu.",
+    en: "Pages ask first: you choose Allow once, Always allow for the account, or Block. Dictation and voice call both use the microphone; call media is TCP-only with UDP blocked (see above).",
+    id: "Website minta izin dulu: kamu pilih Izinkan sekali, Selalu izinkan untuk akun ini, atau Blokir. Dikte dan panggilan suara sama-sama memakai mikrofon; media panggilan hanya TCP dan UDP diblokir (lihat di atas).",
   },
   accountTimezoneNote: {
     en: "Note: each Muse account also has its own timezone stored on Muse's servers. Change that in the account's Muse settings too — this app cannot change it for you.",
@@ -703,7 +707,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "Pages currently see: {tz} · {lang} · location {geo}{webrtc} ({source}). Changing a setting reloads account pages.",
     id: "Website sekarang melihat: {tz} · {lang} · lokasi {geo}{webrtc} ({source}). Mengubah pengaturan memuat ulang halaman akun.",
   },
-  webrtcBlockedSuffix: { en: " · WebRTC blocked", id: " · WebRTC diblokir" },
+  voiceCallBlockedSuffix: { en: " · voice call blocked", id: " · panggilan suara diblokir" },
+  voiceTcpSuffix: { en: " · voice call TCP-only, UDP blocked", id: " · panggilan suara hanya TCP, UDP diblokir" },
   somethingWrong: { en: "Something went wrong.", id: "Ada yang tidak beres." },
   // Plain error sentences for plainErrorText(): backend / server
   // errors arrive as English (often with raw OS/Postgres detail
@@ -913,8 +918,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     id: "<strong>{host}</strong> (akun {account}) ingin memakai {device}-mu.",
   },
   mediaRequestNote: {
-    en: "Allow once lasts a few minutes and is not stored. Always/Block are stored per account and can be revoked in Privacy isolation. WebRTC stays blocked, so this cannot leak your IP around the route.",
-    id: "Izinkan sekali berlaku beberapa menit dan tidak disimpan. Selalu/Blokir disimpan per akun dan bisa dicabut di Isolasi privasi. WebRTC tetap diblokir, jadi ini tidak bisa membocorkan IP-mu.",
+    en: "Allow once lasts a few minutes and is not stored. Always/Block are stored per account and can be revoked in Privacy isolation. Dictation and voice call use the microphone; call media is TCP-only and UDP is blocked so it cannot leak over UDP around the route — on macOS/Linux the TCP media may go direct and the media server can see your real IP (DWYOR).",
+    id: "Izinkan sekali berlaku beberapa menit dan tidak disimpan. Selalu/Blokir disimpan per akun dan bisa dicabut di Isolasi privasi. Dikte dan panggilan suara memakai mikrofon; media panggilan hanya TCP dan UDP diblokir supaya tidak bocor lewat UDP di luar jalur — di macOS/Linux media TCP bisa langsung dan server media bisa melihat IP aslimu (DWYOR).",
   },
   alwaysAllow: { en: "Always allow", id: "Selalu izinkan" },
   allowOnce: { en: "Allow once", id: "Izinkan sekali" },
@@ -955,6 +960,14 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "This switch in the Accounts panel opens Muse right away on your real connection — no VPN, no proxy, no paused page. This switch asks first, because your real IP becomes visible to Muse and sites. Turn it off to restore your previous VPN/proxy route, or connect your selected VPN profile if none is remembered.",
     id: "Saklar di panel Akun ini langsung membuka Muse lewat koneksi aslimu — tanpa VPN, tanpa proxy, tanpa halaman jeda. Saklar ini bertanya dulu, karena IP aslimu jadi terlihat oleh Muse dan website. Matikan untuk memulihkan jalur VPN/proxy sebelumnya, atau menghubungkan profil VPN terpilihmu bila tidak ada yang diingat.",
   },
+  tourApproveAllTitle: {
+    en: "Auto-approve ALL is on (DWYOR)",
+    id: "Auto-approve SEMUA nyala (DWYOR)",
+  },
+  tourApproveAllBody: {
+    en: "Approval cards approve themselves: auto-approve is on by default for every account and clicks EVERY recognised card — send, post, upload, connector writes, delete, payment/checkout, and Always allow. DWYOR: detection can misread a card, every click is logged in the account sheet, and the bell only collects cards that were not recognised or are gated. Don't want it on an account? Open its sheet and press Turn off auto-approve.",
+    id: "Kartu persetujuan menyetujui dirinya sendiri: auto-approve nyala secara bawaan untuk setiap akun dan mengklik SEMUA kartu yang dikenali — kirim, posting, unggah, tulisan konektor, hapus, pembayaran/checkout, dan Always allow. DWYOR: deteksi bisa salah baca kartu, setiap klik tercatat di sheet akun, dan lonceng hanya mengumpulkan kartu yang tidak dikenali atau tergerbang. Tidak mau di satu akun? Buka sheet-nya dan tekan Matikan auto-approve.",
+  },
   tourVpnTitle: { en: "One-click VPN", id: "VPN sekali klik" },
   tourVpnBody: {
     en: "Flip this switch and every account's IP changes together. The status and IP above show what websites see. If the VPN cannot be verified, traffic stays blocked instead of leaking on your real IP.",
@@ -962,8 +975,13 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   },
   tourPrivacyTitle: { en: "Privacy isolation", id: "Isolasi privasi" },
   tourPrivacyBody: {
-    en: "Websites also see your timezone, language and location. Here they follow the VPN location automatically, GPS is blocked, and WebRTC cannot leak your IP. Note: each Muse account's own timezone lives in its Muse settings too.",
-    id: "Website juga melihat zona waktu, bahasa, dan lokasimu. Di sini semuanya mengikuti lokasi VPN secara otomatis, GPS diblokir, dan WebRTC tidak bisa membocorkan IP-mu. Catatan: zona waktu tiap akun Muse juga ada di pengaturan Muse akun itu.",
+    en: "Websites also see your timezone, language and location. Here they follow the VPN location automatically, GPS is blocked, and voice-call media is TCP-only with UDP blocked so it cannot leak around the route over UDP. Note: each Muse account's own timezone lives in its Muse settings too.",
+    id: "Website juga melihat zona waktu, bahasa, dan lokasimu. Di sini semuanya mengikuti lokasi VPN secara otomatis, GPS diblokir, dan media panggilan suara hanya TCP dengan UDP diblokir supaya tidak bocor di luar jalur lewat UDP. Catatan: zona waktu tiap akun Muse juga ada di pengaturan Muse akun itu.",
+  },
+  tourVoiceTitle: { en: "Voice call, TCP-only", id: "Panggilan suara, hanya TCP" },
+  tourVoiceBody: {
+    en: "Dictation and voice call work with the VPN on: call media is TCP-only and UDP is blocked, so it cannot leak around the route over UDP, and echo cancellation stays on so the AI does not hear itself. On Windows the TCP media follows the route policy; on macOS/Linux it may go direct and the media server can see your real IP — DWYOR. Prefer no calls at all? Tick \u201cBlock voice call completely\u201d here in Privacy. A call drops when the route changes, the app locks, or the account sleeps.",
+    id: "Dikte dan panggilan suara bisa dipakai saat VPN nyala: media panggilan hanya TCP dan UDP diblokir, jadi tidak bisa bocor di luar jalur lewat UDP, dan peredam gema tetap nyala supaya AI tidak mendengar suaranya sendiri. Di Windows media TCP mengikuti kebijakan jalur; di macOS/Linux media bisa langsung dan server media bisa melihat IP aslimu — DWYOR. Tidak mau panggilan sama sekali? Centang \u201cBlokir panggilan suara sepenuhnya\u201d di Privasi ini. Panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
   },
   tourAppTitle: { en: "Leak test, backup & lock", id: "Tes kebocoran, backup & kunci" },
   tourAppBody: {
@@ -1401,13 +1419,13 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "Room & broadcast is now its own full page: numbered Supabase setup with Save + Test connection, and the agent stream in one chat box. This short tour also covers weekly tokens and Projects — skip any time, it will not show again.",
     id: "Room & broadcast sekarang halaman penuh sendiri: setup Supabase bernomor dengan Simpan + Tes koneksi, dan stream agen dalam satu kotak chat. Panduan singkat ini juga membahas token mingguan dan Project — lewati kapan saja, tidak akan tampil lagi.",
   },
-  whatsNewSmartTitle: {
-    en: "Smart auto-approve (DWYOR)",
-    id: "Auto-approve smart (DWYOR)",
+  whatsNewApproveAllTitle: {
+    en: "Auto-approve ALL, on by default (DWYOR)",
+    id: "Auto-approve SEMUA, nyala secara bawaan (DWYOR)",
   },
-  whatsNewSmartBody: {
-    en: "Tired of babysitting approval cards? Open an account's sheet, turn on Auto-approve, then Smart mode: low-risk cards (open a site, download, read-only connector actions like checking a calendar or reading email) approve themselves. Destructive and money cards always wait for you; sending, posting, uploading, and connector writes still need your trust list. Off by default, every click logged — DWYOR, the risk is yours.",
-    id: "Pegal mantengin kartu persetujuan? Buka sheet akun, nyalakan Auto-approve, lalu Mode smart: kartu risiko rendah (buka situs, unduh, aksi konektor baca-saja seperti cek kalender atau baca email) approve sendiri. Kartu destruktif dan uang selalu menunggumu; kirim, posting, unggah, dan tulisan konektor tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
+  whatsNewApproveAllBody: {
+    en: "No more babysitting approval cards — and no more cards still waiting on you: auto-approve is on by default and approves EVERY recognised card, including send/post/upload, connector writes, delete, payment/checkout, and Always allow. DWYOR: detection can misread a card, every click is logged in the account sheet, and you can turn it off per account there any time. Don't run another watcher on the same account.",
+    id: "Tidak perlu lagi mantengin kartu persetujuan — dan tidak ada lagi kartu yang tetap menunggumu: auto-approve nyala secara bawaan dan menyetujui SEMUA kartu yang dikenali, termasuk kirim/posting/unggah, tulisan konektor, hapus, pembayaran/checkout, dan Always allow. DWYOR: deteksi bisa salah baca kartu, setiap klik tercatat di sheet akun, dan kamu bisa mematikannya per akun di sana kapan saja. Jangan jalankan watcher lain di akun yang sama.",
   },
   whatsNewNoVpnTitle: { en: "No VPN/proxy mode, up front", id: "Mode tanpa VPN/proxy, di depan" },
   whatsNewNoVpnBody: {
@@ -1418,6 +1436,11 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   whatsNewPrivacyBody: {
     en: "Your real timezone offset no longer leaks through date formats, sign-in e-mail autofill stays on Muse pages only, and switching or deleting the active VPN profile blocks pages instantly until the new route is proven.",
     id: "Offset timezone aslimu tidak lagi bocor lewat format tanggal, autofill e-mail login hanya di halaman Muse, dan mengganti/menghapus profil VPN aktif langsung memblokir halaman sampai jalur baru terbukti.",
+  },
+  whatsNewVoiceTitle: { en: "Voice call works with the VPN on", id: "Panggilan suara bisa saat VPN nyala" },
+  whatsNewVoiceBody: {
+    en: "Dictation and voice call are on: call media is TCP-only and UDP is blocked so it cannot leak around the route over UDP, with echo cancellation kept on. On Windows the TCP media follows the route policy; on macOS/Linux it may go direct and the media server can see your real IP — DWYOR. The full-block toggle lives in Privacy, and a call drops when the route changes, the app locks, or the account sleeps.",
+    id: "Dikte dan panggilan suara nyala: media panggilan hanya TCP dan UDP diblokir supaya tidak bocor di luar jalur lewat UDP, dengan peredam gema tetap nyala. Di Windows media TCP mengikuti kebijakan jalur; di macOS/Linux media bisa langsung dan server media bisa melihat IP aslimu — DWYOR. Saklar blokir penuh ada di Privasi, dan panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
   },
   whatsNewStabilityTitle: { en: "Sturdier everywhere", id: "Lebih kokoh di mana-mana" },
   whatsNewStabilityBody: {
@@ -1445,8 +1468,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   announcementOpen: { en: "What's new in v0.5.2", id: "Yang baru di v0.5.2" },
   announcementTitle: { en: "Welcome to Muse Deck v0.5.2", id: "Selamat datang di Muse Deck v0.5.2" },
   announcementIntro: {
-    en: "A focused follow-up to v0.5.0: smart auto-approve now handles connector approval cards too, with a read-only smart tier. Everything from v0.5.0 is still below.",
-    id: "Lanjutan fokus dari v0.5.0: auto-approve smart sekarang menangani kartu persetujuan konektor juga, dengan tier smart baca-saja. Semua dari v0.5.0 tetap ada di bawah ini.",
+    en: "Auto-approve now approves ALL recognised cards by default (DWYOR) — no trust list, no waiting cards. Everything from v0.5.0 is still below.",
+    id: "Auto-approve sekarang menyetujui SEMUA kartu yang dikenali secara bawaan (DWYOR) — tanpa daftar percaya, tanpa kartu menunggu. Semua dari v0.5.0 tetap ada di bawah ini.",
   },
   announcementSectionRoom: { en: "Roomchat, much more capable", id: "Roomchat, jauh lebih lengkap" },
   announcementBothActiveTitle: { en: "Both-active standby", id: "Standby both-active" },
@@ -1516,10 +1539,15 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "A No VPN/proxy switch sits at the top of the Accounts panel (and on Android's Chat tab): Muse opens right away on your real connection, after a warning that your real IP becomes visible. Turning it off restores your previous VPN/proxy route, remembered across restarts. While a VPN is wanted, fail-closed stays always on.",
     id: "Saklar Mode tanpa VPN/proxy ada di atas panel Akun (dan di tab Chat Android): Muse langsung terbuka lewat koneksi aslimu, sesudah peringatan bahwa IP aslimu jadi terlihat. Mematikannya memulihkan jalur VPN/proxy sebelumnya, diingat sesudah restart. Selama VPN diinginkan, fail-closed selalu nyala.",
   },
-  announcementSmartApproveTitle: { en: "Smart auto-approve (DWYOR)", id: "Auto-approve smart (DWYOR)" },
+  announcementSmartApproveTitle: { en: "Auto-approve ALL is now the default (DWYOR)", id: "Auto-approve ALL sekarang bawaan (DWYOR)" },
   announcementSmartApproveBody: {
-    en: "Turn on Auto-approve, then Smart mode: low-risk approval cards (open a site, download, read-only connector actions like checking a calendar or reading email) approve themselves — connector cards inline in the chat are now recognised too so tasks do not stall while you are away. Destructive and money cards always wait for you; sending, posting, uploading and connector writes still need your trust list. Off by default, every click logged — DWYOR, the risk is yours.",
-    id: "Nyalakan Auto-approve, lalu Mode smart: kartu persetujuan risiko rendah (buka situs, unduh, aksi konektor baca-saja seperti cek kalender atau baca email) approve sendiri — kartu konektor inline di chat sekarang dikenali juga biar tugas tidak macet saat kamu pergi. Kartu destruktif dan uang selalu menunggumu; kirim, posting, unggah, dan tulisan konektor tetap butuh daftar percayamu. Mati secara bawaan, setiap klik tercatat — DWYOR, risikonya tanggung sendiri.",
+    en: "Auto-approve is on by default for every account and approves EVERY recognised approval card — send, post, upload, connector writes, delete, payment/checkout/order, and Always allow when nothing narrower is offered. No trust list, no smart tier, no cards left waiting. DWYOR: detection can misread a card and a card can do more than its text suggests; every click is logged in the account sheet. Don't want it? Open the account sheet and press Turn off auto-approve — per account, any time. An account you already turned off stays off, and a backup import still arrives off. Don't run another auto-approve watcher on the same account.",
+    id: "Auto-approve nyala secara bawaan untuk setiap akun dan menyetujui SEMUA kartu persetujuan yang dikenali — kirim, posting, unggah, tulisan konektor, hapus, pembayaran/checkout/order, dan Always allow bila tidak ada pilihan lebih sempit. Tanpa daftar percaya, tanpa tier smart, tanpa kartu menunggu. DWYOR: deteksi bisa salah baca kartu dan kartu bisa melakukan lebih dari yang teksnya tunjukkan; setiap klik tercatat di sheet akun. Tidak mau? Buka sheet akun dan tekan Matikan auto-approve — per akun, kapan saja. Akun yang sudah kamu matikan tetap mati, dan impor backup tetap datang dalam keadaan mati. Jangan jalankan watcher auto-approve lain di akun yang sama.",
+  },
+  announcementVoiceCallTitle: { en: "Voice call, TCP-only (UDP blocked)", id: "Panggilan suara, hanya TCP (UDP diblokir)" },
+  announcementVoiceCallBody: {
+    en: "Dictation and voice call now work with the VPN on: call media is TCP-only and UDP is blocked, so it cannot leak around the route over UDP, and echo cancellation stays on. On Windows the TCP media follows the route policy; on macOS/Linux and Android it may go direct or through the tunnel depending on the route, and the media server can see the IP the media exits from — DWYOR. A full-block toggle lives in Privacy on both platforms, and a call drops when the route changes, the app locks, or the account sleeps.",
+    id: "Dikte dan panggilan suara sekarang bisa dipakai saat VPN nyala: media panggilan hanya TCP dan UDP diblokir, jadi tidak bisa bocor di luar jalur lewat UDP, dan peredam gema tetap nyala. Di Windows media TCP mengikuti kebijakan jalur; di macOS/Linux dan Android media bisa langsung atau lewat tunnel tergantung jalur, dan server media bisa melihat IP asal media itu — DWYOR. Saklar blokir penuh ada di Privasi di kedua platform, dan panggilan putus saat jalur berubah, aplikasi terkunci, atau akun tidur.",
   },
   announcementSectionAndroidTour: { en: "Android & the tour", id: "Android & panduan" },
   announcementAndroidRoomTitle: { en: "Android: Room tab", id: "Android: tab Room" },
@@ -1640,8 +1668,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   },
   decisionInbox: { en: "Needs your decision", id: "Perlu keputusanmu" },
   decisionInboxNote: {
-    en: "Cards Muse Deck did not auto-approve wait here. Trust a site, action type, or chat and matching cards are clicked for you next time; checkout/payment cards are never auto-clicked.",
-    id: "Kartu yang tidak di-auto-approve Muse Deck menunggu di sini. Percaya satu situs, jenis aksi, atau chat dan kartu yang cocok berikutnya diklikkan untukmu; kartu checkout/pembayaran tidak pernah di-auto-klik.",
+    en: "With approve ALL on, recognised cards click themselves and never wait here. Cards only wait here when auto-approve is off for that account, a gate is closed (locked, sleeping, route blocked), or the card was not recognised — open the account and decide there.",
+    id: "Dengan approve SEMUA nyala, kartu yang dikenali mengklik sendiri dan tidak pernah menunggu di sini. Kartu hanya menunggu di sini bila auto-approve mati untuk akun itu, gerbang tertutup (terkunci, tidur, jalur terblokir), atau kartunya tidak dikenali — buka akunnya dan putuskan di sana.",
   },
   decisionInboxEmpty: {
     en: "Nothing needs your decision right now.",
@@ -1695,53 +1723,42 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     id: "Unduhan selesai ({detail})",
   },
   autoApprove: { en: "Auto-approve", id: "Auto-approve" },
-  autoApproveOn: { en: "On — trusted only", id: "Nyala — hanya yang dipercaya" },
+  autoApproveOn: { en: "On — approve ALL (DWYOR)", id: "Nyala — approve SEMUA (DWYOR)" },
   autoApproveOff: { en: "Off", id: "Mati" },
+  autoApproveOnLegacy: {
+    en: "On — legacy trusted only",
+    id: "Nyala — mode lama hanya yang dipercaya",
+  },
+  autoApproveNoteLegacy: {
+    en: "This account is on the legacy trusted-only path (stored setting; no UI selects it): only trusted sites, action types, or chats click, and money/destructive/Always-allow cards wait. Turn auto-approve off and back on to switch to approve ALL (DWYOR).",
+    id: "Akun ini di jalur lama hanya-yang-dipercaya (setelan tersimpan; tidak ada UI yang memilihnya): hanya situs, jenis aksi, atau chat yang dipercaya yang diklik, dan kartu uang/destruktif/Always-allow menunggu. Matikan lalu nyalakan lagi auto-approve untuk beralih ke approve SEMUA (DWYOR).",
+  },
   autoApproveTurnOn: { en: "Turn on auto-approve…", id: "Nyalakan auto-approve…" },
   autoApproveTurnOff: { en: "Turn off auto-approve", id: "Matikan auto-approve" },
   autoApproveNote: {
-    en: "When on, Allow is clicked for you on this account only for sites, action types, or chats you trust below. Unknown cards wait in the decision inbox. Checkout, purchase, payment, order, and price cards are never auto-clicked.",
-    id: "Saat nyala, Allow diklikkan untukmu di akun ini hanya untuk situs, jenis aksi, atau chat yang kamu percaya di bawah. Kartu tak dikenal menunggu di kotak keputusan. Kartu checkout, pembelian, pembayaran, order, dan harga tidak pernah di-auto-klik.",
+    en: "Auto-approve is ON by default and approves EVERY recognised approval card on this account (DWYOR): send, post, upload, connector writes, delete and other destructive actions, payment, checkout and order cards, and Always allow when nothing narrower is offered. No trust list is needed. Detection reads the card on the page and can misread it, so a card could do more than its text suggests. Every click is logged in this account's sheet. Turn it off here any time — that is the opt-out. Do not run another auto-approve watcher on the same account at the same time: two watchers can double-approve.",
+    id: "Auto-approve NYALA secara bawaan dan menyetujui SEMUA kartu persetujuan yang dikenali di akun ini (DWYOR — risiko tanggung sendiri): kirim, posting, unggah, tulisan konektor, hapus dan aksi destruktif lain, kartu pembayaran, checkout dan order, serta Always allow bila tidak ada pilihan yang lebih sempit. Tidak perlu daftar percaya. Deteksi membaca kartu di halaman dan bisa salah baca, jadi kartu bisa melakukan lebih dari yang teksnya tunjukkan. Setiap klik tercatat di sheet akun ini. Matikan di sini kapan saja — itu cara opt-out-nya. Jangan jalankan watcher auto-approve lain di akun yang sama bersamaan: dua watcher bisa double-approve.",
   },
   autoApproveWarningTitle: {
-    en: "Turn on auto-approve for {name}?",
-    id: "Nyalakan auto-approve untuk {name}?",
+    en: "Turn on approve ALL for {name}? DWYOR",
+    id: "Nyalakan approve SEMUA untuk {name}? DWYOR",
   },
   autoApproveWarningBody: {
-    en: "Muse Deck will click Allow on muse.ai approval cards for this account — only when the site, action type, or chat is on this account's trust list. Unknown cards are never clicked; they wait in the decision inbox for your one-tap trust choice. Checkout, purchase, payment, order, and price cards are never auto-clicked, even when trusted.\n\nDetection reads the approval card on the page and can misread it — a trusted card could do more than its text suggests. Every auto-click is logged in this account's sheet, where you can review it, remove trust, or turn this off at any time. Do not run another auto-approve watcher on the same account at the same time — two watchers can double-approve. Only turn this on for an account where you accept that risk.",
-    id: "Muse Deck akan mengklik Allow pada kartu persetujuan muse.ai untuk akun ini — hanya bila situs, jenis aksi, atau chat-nya ada di daftar percaya akun ini. Kartu tak dikenal tidak pernah diklik; kartu itu menunggu di kotak keputusan untuk pilihan percaya sekali ketuk darimu. Kartu checkout, pembelian, pembayaran, order, dan harga tidak pernah di-auto-klik, walau dipercaya.\n\nDeteksi membaca kartu persetujuan di halaman dan bisa salah baca — kartu yang dipercaya bisa melakukan lebih dari yang teksnya tunjukkan. Setiap auto-klik tercatat di sheet akun ini, tempat kamu bisa meninjaunya, mencabut kepercayaan, atau mematikan fitur ini kapan saja. Jangan jalankan watcher auto-approve lain di akun yang sama bersamaan — dua watcher bisa double-approve. Nyalakan hanya untuk akun yang risikonya kamu terima.",
+    en: "Muse Deck will click Allow on EVERY recognised muse.ai approval card for this account — send, post, upload, connector writes, delete and other destructive actions, payment, checkout and order cards, and Always allow when nothing narrower is offered. No trust list, no exceptions.\n\nDetection reads the approval card on the page and can misread it — a card could do more than its text suggests, including spending money or deleting things. DWYOR: do your own research, the risk is yours. Every auto-click is logged in this account's sheet, where you can review it or turn this off at any time. Do not run another auto-approve watcher on the same account at the same time — two watchers can double-approve. Only turn this on for an account where you accept that risk.",
+    id: "Muse Deck akan mengklik Allow pada SEMUA kartu persetujuan muse.ai yang dikenali untuk akun ini — kirim, posting, unggah, tulisan konektor, hapus dan aksi destruktif lain, kartu pembayaran, checkout dan order, serta Always allow bila tidak ada pilihan lebih sempit. Tanpa daftar percaya, tanpa pengecualian.\n\nDeteksi membaca kartu persetujuan di halaman dan bisa salah baca — kartu bisa melakukan lebih dari yang teksnya tunjukkan, termasuk menghabiskan uang atau menghapus sesuatu. DWYOR: riset sendiri, risikonya tanggung sendiri. Setiap auto-klik tercatat di sheet akun ini, tempat kamu bisa meninjaunya atau mematikan fitur ini kapan saja. Jangan jalankan watcher auto-approve lain di akun yang sama bersamaan — dua watcher bisa double-approve. Nyalakan hanya untuk akun yang risikonya kamu terima.",
   },
   autoApproveWarningConfirm: {
-    en: "I understand — turn it on",
-    id: "Saya paham — nyalakan",
+    en: "DWYOR — turn approve ALL on",
+    id: "DWYOR — nyalakan approve SEMUA",
   },
   autoApproveEnabled: {
-    en: "Auto-approve on for {name} (trusted only).",
-    id: "Auto-approve nyala untuk {name} (hanya yang dipercaya).",
+    en: "Auto-approve ALL on for {name} (DWYOR).",
+    id: "Auto-approve SEMUA nyala untuk {name} (DWYOR).",
   },
-  autoApproveSmartNote: {
-    en: "Smart mode (DWYOR): low-risk cards (open a site, download, read-only connector) auto-approve so you need not babysit. Destructive and money cards always wait for you; sending, posting, uploading, and connector writes still need trust below. Do not run another auto-approve watcher on the same account at the same time.",
-    id: "Mode smart (DWYOR — risiko tanggung sendiri): kartu risiko rendah (buka situs, unduh, konektor baca-saja) auto-approve biar tidak pegal mantengin. Kartu destruktif dan uang selalu menunggumu; kirim, posting, unggah, dan tulisan konektor tetap butuh kepercayaan di bawah. Jangan jalankan watcher auto-approve lain di akun yang sama bersamaan.",
-  },
-  autoApproveSmartOn: { en: "Turn on smart mode…", id: "Nyalakan mode smart…" },
-  autoApproveSmartOff: { en: "Turn off smart mode", id: "Matikan mode smart" },
-  autoApproveSmartTitle: { en: "Smart mode for {name}? DWYOR", id: "Mode smart untuk {name}? DWYOR" },
-  autoApproveSmartBody: {
-    en: "Smart mode auto-approves low-risk approval cards (opening a site, downloading, read-only connector actions) on this account without a trust entry, so tasks do not stall while you are away.\n\nDestructive cards (delete, revoke, credentials) and money cards (checkout, payment, price) always wait for you. Sending, posting, uploading, and connector writes still need your trust list. Do not run another auto-approve watcher on the same account at the same time — two watchers can double-approve. Detection can misread a card — DWYOR: do your own research, the risk is yours. Every click is logged; turn smart or auto-approve off any time.",
-    id: "Mode smart meng-auto-approve kartu persetujuan risiko rendah (buka situs, unduh, aksi konektor baca-saja) di akun ini tanpa entri kepercayaan, biar tugas tidak macet saat kamu pergi.\n\nKartu destruktif (hapus, cabut akses, kredensial) dan kartu uang (checkout, pembayaran, harga) selalu menunggumu. Kirim, posting, unggah, dan tulisan konektor tetap butuh daftar percayamu. Jangan jalankan watcher auto-approve lain di akun yang sama bersamaan — dua watcher bisa double-approve. Deteksi bisa salah baca kartu — DWYOR: riset sendiri, risikonya tanggung sendiri. Setiap klik tercatat; matikan smart atau auto-approve kapan saja.",
-  },
-  autoApproveSmartConfirm: { en: "DWYOR — turn smart on", id: "DWYOR — nyalakan smart" },
-  autoApproveSmartEnabled: { en: "Smart mode on for {name} (DWYOR).", id: "Mode smart nyala untuk {name} (DWYOR)." },
-  autoApproveSmartDisabled: { en: "Smart mode off for {name}.", id: "Mode smart mati untuk {name}." },
   autoApproveDisabled: {
     en: "Auto-approve off for {name}.",
     id: "Auto-approve mati untuk {name}.",
   },
-  trustedSites: { en: "Trusted sites", id: "Situs dipercaya" },
-  trustedCategories: { en: "Trusted action types", id: "Jenis aksi dipercaya" },
-  trustedChats: { en: "Trusted chats", id: "Chat dipercaya" },
-  trustEmpty: { en: "None yet", id: "Belum ada" },
-  trustRemove: { en: "Remove trust: {value}", id: "Cabut kepercayaan: {value}" },
   trustThisSite: { en: "Trust this site", id: "Percaya situs ini" },
   trustThisCategory: { en: "Trust this action", id: "Percaya aksi ini" },
   trustThisChat: { en: "Trust this chat", id: "Percaya chat ini" },
@@ -1751,12 +1768,12 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     id: "{name} — persetujuan tidak di-auto-klik",
   },
   pendingCardCheckout: {
-    en: "Money/destructive card: never auto-clicked. Open the account and decide there.",
-    id: "Kartu uang/destruktif: tidak pernah di-auto-klik. Buka akunnya dan putuskan di sana.",
+    en: "Not auto-clicked (auto-approve off, gated, or unrecognised). Open the account and decide there.",
+    id: "Tidak di-auto-klik (auto-approve mati, tergerbang, atau tidak dikenali). Buka akunnya dan putuskan di sana.",
   },
   pendingCardUnknown: {
-    en: "Not on this account's trust list yet.",
-    id: "Belum ada di daftar percaya akun ini.",
+    en: "Waiting for you. Open the account to decide there.",
+    id: "Menunggumu. Buka akunnya untuk memutuskan di sana.",
   },
   autoApproveLog: { en: "Auto-approve log", id: "Log auto-approve" },
   autoApproveLogEmpty: {
@@ -1766,7 +1783,6 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   autoApproveLogClear: { en: "Clear log", id: "Hapus log" },
   autoApproveLogClearTitle: { en: "Clear the auto-approve log?", id: "Hapus log auto-approve?" },
   autoApproveLogClearBody: { en: "The record of cards auto-approved for this account is deleted. This cannot be undone.", id: "Catatan kartu yang di-auto-approve untuk akun ini dihapus. Ini tidak bisa diurungkan." },
-  trustRemoved: { en: "Trust removed: {value}.", id: "Kepercayaan dicabut: {value}." },
   autoApproveLogCleared: { en: "Auto-approve log cleared.", id: "Log auto-approve dihapus." },
   autoApproveLogLine: {
     en: "{time} · {matched} · {summary}",
@@ -1775,6 +1791,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   matchedSite: { en: "trusted site {value}", id: "situs dipercaya {value}" },
   matchedCategory: { en: "trusted action {value}", id: "aksi dipercaya {value}" },
   matchedChat: { en: "trusted chat", id: "chat dipercaya" },
+  matchedAll: { en: "approve ALL (DWYOR)", id: "approve SEMUA (DWYOR)" },
+  matchedSmart: { en: "smart (legacy)", id: "smart (lama)" },
   catOpenSite: { en: "Open a site", id: "Buka situs" },
   catSendEmail: { en: "Send email", id: "Kirim email" },
   catSendMessage: { en: "Send a message", id: "Kirim pesan" },

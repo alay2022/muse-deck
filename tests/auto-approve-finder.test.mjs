@@ -1,6 +1,7 @@
 // Behavioural test for the auto-approve page finder core:
 // connector cards inline in the transcript, action-labelled
-// buttons, Allow-once preference, combined-card guard.
+// buttons (incl. Pay/Delete/Hapus/Bayar), Allow-once preference,
+// combined marked cards, Always-allow-only, fake-card guards.
 // Run: node tests/auto-approve-finder.test.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -157,18 +158,33 @@ const ok = (label) => console.log(`PASS ${++passed} ${label}`);
   ok("allow once preferred over always allow");
 }
 
-// 4. Combined card (two Deny in one container) is left alone.
+// 4. Combined marked card (two items, two Deny): one entry,
+// lowest-rank allow, fingerprint over the whole root text.
 {
   const body = new El("body");
+  const first = btn("Allow");
   body.add(
     card(
       "Ren needs approval to continue: send email, post update",
-      [btn("Allow"), btn("Deny"), btn("Allow"), btn("Deny")],
+      [first, btn("Deny"), btn("Allow"), btn("Deny")],
       marked,
     ),
   );
-  assert.equal(runFinder(body).length, 0);
-  ok("combined multi-item card not clicked");
+  const found = runFinder(body);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].allowBtn, first);
+  // Approving one item changes the text -> new fingerprint, so
+  // the next item re-reports instead of being one-click-blocked.
+  const body2 = new El("body");
+  body2.add(
+    card(
+      "Ren needs approval to continue: post update",
+      [btn("Allow"), btn("Deny")],
+      marked,
+    ),
+  );
+  assert.notEqual(runFinder(body2)[0].fingerprint, found[0].fingerprint);
+  ok("combined marked card: one entry, next item re-reports");
 }
 
 // 5. Composer Send next to Cancel is not an approval card.
@@ -190,15 +206,18 @@ const ok = (label) => console.log(`PASS ${++passed} ${label}`);
 }
 
 // 7. Nested combined card: per-item rows inside one marked
-// root still count as combined (2 Deny in root) -> skipped.
+// root (2 Deny in root) -> one entry, first lowest-rank item.
 {
   const body = new El("body");
   const root = card("Ren needs approval to continue", [], marked);
-  root.add(card("Send email via Gmail", [btn("Send"), btn("Don't send")]));
+  const send = btn("Send");
+  root.add(card("Send email via Gmail", [send, btn("Don't send")]));
   root.add(card("Post to Threads", [btn("Post"), btn("Cancel")]));
   body.add(root);
-  assert.equal(runFinder(body).length, 0);
-  ok("nested combined marked card skipped");
+  const found = runFinder(body);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].allowBtn, send);
+  ok("nested combined marked card: lowest-rank item first");
 }
 
 // 8. Allow once in footer + Always allow on marked root:
@@ -245,18 +264,315 @@ const ok = (label) => console.log(`PASS ${++passed} ${label}`);
 }
 
 // 11. Combined shape with ONE Deny but per-item Allow buttons:
-// never guess which item the first Allow approves.
+// still one entry (first lowest-rank), whole-root fingerprint.
 {
   const body = new El("body");
+  const first = btn("Allow once");
   body.add(
     card(
       "Ren needs approval: send email and post update",
-      [btn("Allow once"), btn("Allow once"), btn("Deny")],
+      [first, btn("Allow once"), btn("Deny")],
       marked,
     ),
   );
+  const found = runFinder(body);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].allowBtn, first);
+  ok("combined one-deny many-allow card: one entry");
+}
+
+// 12. Adversarial: Always-allow ONLY on a marked card is a
+// reportable rank-3 card (ALL mode clicks it; legacy gates it).
+{
+  const body = new El("body");
+  const always = btn("Always allow");
+  body.add(
+    card("Allow Muse to open example.com?", [always, btn("Deny")], marked),
+  );
+  const found = runFinder(body);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].allowBtn, always);
+  assert.equal(found[0].rank, 3);
+  ok("always-allow-only marked card reported at rank 3");
+}
+
+// 13. Adversarial: money/destructive action labels EN + ID on
+// marked cards (the autopost-still-gated complaint class).
+for (const [text, allow, deny] of [
+  ["Pay Rp150.000 for this order?", "Pay", "Cancel"],
+  ["Checkout and place the order?", "Checkout", "Cancel"],
+  ["Delete all files in this folder?", "Delete", "Cancel"],
+  ["Transfer funds to this account?", "Transfer", "Cancel"],
+  ["Subscribe to the paid plan?", "Subscribe", "Cancel"],
+  ["Run this command now?", "Run", "Cancel"],
+  ["Hapus semua data ini?", "Hapus", "Batal"],
+  ["Bayar tagihan ini sekarang?", "Bayar", "Batal"],
+  ["Beli barang ini?", "Beli", "Batal"],
+  ["Konfirmasi pembayaran ini?", "Konfirmasi", "Batal"],
+  ["Lanjutkan proses ini?", "Lanjut", "Batal"],
+  ["Jalankan perintah ini?", "Jalankan", "Batal"],
+  ["Unggah file ini ke Drive?", "Unggah", "Batal"],
+  ["Berlangganan paket berbayar?", "Berlangganan", "Batal"],
+  ["Pesan tiket ini sekarang?", "Pesan", "Batal"],
+  ["Proceed with this action?", "Proceed", "No"],
+  ["Yes, do it?", "Yes", "No"],
+  ["Ya, lakukan ini?", "Ya", "Tidak"],
+]) {
+  const body = new El("body");
+  const allowBtn = btn(allow);
+  body.add(card(text, [allowBtn, btn(deny)], marked));
+  const found = runFinder(body);
+  assert.equal(found.length, 1, text);
+  assert.equal(found[0].allowBtn, allowBtn, text);
+}
+ok("money/destructive action labels EN+ID found on marked cards");
+
+// 14. Adversarial: the same labels UNMARKED without approval
+// wording are not cards (fake card / page widget), and an
+// unmarked combined container (2 Deny) stays strict.
+{
+  const body = new El("body");
+  body.add(card("Pay Rp150.000 for this order?", [btn("Pay"), btn("Cancel")]));
   assert.equal(runFinder(body).length, 0);
-  ok("combined one-deny many-allow card skipped");
+  const body2 = new El("body");
+  const log = body2.add(new El("div", "", { role: "log" }));
+  log.add(
+    card("Delete all files? Delete Cancel", [btn("Delete"), btn("Cancel")]),
+  );
+  assert.equal(runFinder(body2).length, 0);
+  const body3 = new El("body");
+  body3.add(
+    card(
+      "Muse needs approval: send email, post update",
+      [btn("Allow"), btn("Deny"), btn("Allow"), btn("Deny")],
+    ),
+  );
+  assert.equal(runFinder(body3).length, 0);
+  ok("unmarked fake/combined cards stay strict");
+}
+
+// 15. Adversarial: marked root with Allow but NO Deny is not a
+// pair; marked root in transcript with Pay beats Always allow.
+{
+  const body = new El("body");
+  body.add(card("Allow Muse to pay now?", [btn("Pay")], marked));
+  assert.equal(runFinder(body).length, 0);
+  const body2 = new El("body");
+  const log = body2.add(new El("div", "", { role: "log" }));
+  const pay = btn("Pay");
+  log.add(
+    card(
+      "Pay for this order?",
+      [btn("Always allow"), pay, btn("Cancel")],
+      marked,
+    ),
+  );
+  const found = runFinder(body2);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].allowBtn, pay);
+  assert.equal(found[0].rank, 2);
+  ok("no-deny marked root ignored; action label beats always allow");
+}
+
+
+// 16. Navigation/details buttons must not steal the click from
+// Always allow; Send/Post (autopost) keep rank 2; a lone
+// navigation action is still a rank-4 candidate.
+{
+  const cases = [
+    // [buttons, expected label, expected rank]
+    [["View details", "Always allow", "Deny"], "Always allow", 3],
+    [["Check details", "Always allow", "Deny"], "Always allow", 3],
+    [["Read more", "Always allow", "Deny"], "Always allow", 3],
+    [["View", "Always allow", "Deny"], "Always allow", 3],
+    [["Read", "Always allow", "Deny"], "Always allow", 3],
+    [["Open", "Always allow", "Deny"], "Always allow", 3],
+    [["Check", "Always allow", "Deny"], "Always allow", 3],
+    [["Lihat detail", "Always allow", "Deny"], "Always allow", 3],
+    [["Send", "Always allow", "Cancel"], "Send", 2],
+    [["Post", "Always allow", "Cancel"], "Post", 2],
+    [["View", "Deny"], "View", 4],
+    [["Check", "Don't check"], "Check", 4],
+  ];
+  for (const [labels, expected, rank] of cases) {
+    const body = new El("body");
+    const buttons = labels.map(btn);
+    body.add(card("Muse needs approval to continue with this", buttons, marked));
+    const found = runFinder(body);
+    assert.equal(found.length, 1, labels.join("/"));
+    assert.equal(found[0].allowBtn.ownText, expected, labels.join("/"));
+    assert.equal(found[0].rank, rank, labels.join("/"));
+  }
+  // Pure details/more is never an approval button.
+  for (const label of ["Details", "More details", "Learn more", "Selengkapnya"]) {
+    const body = new El("body");
+    body.add(card("Muse needs approval to continue", [btn(label), btn("Deny")], marked));
+    assert.equal(runFinder(body).length, 0, label);
+  }
+  // Unmarked navigation action still needs strong prose context.
+  const body = new El("body");
+  body.add(card("Muse needs approval to view your Gmail inbox", [btn("View"), btn("Deny")]));
+  const found = runFinder(body);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].rank, 4);
+  ok("view/details never outranks Always allow; Send/Post rank 2; nav rank 4");
+}
+
+// 17. Delete / Keep is a pair (Keep is a Deny label).
+{
+  const body = new El("body");
+  const del = btn("Delete");
+  body.add(card("Delete all files in this folder?", [del, btn("Keep")], marked));
+  const found = runFinder(body);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].allowBtn, del);
+  ok("Delete/Keep recognised");
+}
+
+// 18. Combined marked card cap raised to 32 buttons.
+{
+  const make = (pairs) => {
+    const body = new El("body");
+    const buttons = [];
+    for (let i = 0; i < pairs; i++) buttons.push(btn("Allow"), btn("Deny"));
+    body.add(card("Muse needs approval for these items", buttons, marked));
+    return runFinder(body);
+  };
+  assert.equal(make(10).length, 1, "20-button combined card found");
+  assert.equal(make(16).length, 1, "32-button combined card found");
+  assert.equal(make(17).length, 0, "34-button root still refused");
+  ok("combined marked cap is 32 buttons");
+}
+
+// 19. Fake unmarked widget: approval context must be prose
+// outside the button labels, not the Allow button itself.
+{
+  for (const text of [
+    "Choose one option to continue here",
+    "Pick what happens next please now",
+    "Widget settings for this page section",
+  ]) {
+    const body = new El("body");
+    body.add(card(text, [btn("Allow"), btn("Deny")]));
+    assert.equal(runFinder(body).length, 0, text);
+  }
+  const body = new El("body");
+  body.add(card("Choose one option to continue here", [btn("Approve"), btn("Deny")]));
+  assert.equal(runFinder(body).length, 0, "Approve label alone is not context");
+  // Real prose context still passes, even when the prose word
+  // is the same as the button label.
+  const body2 = new El("body");
+  body2.add(card("Allow Muse to open example.com?", [btn("Allow"), btn("Deny")]));
+  assert.equal(runFinder(body2).length, 1);
+  const body3 = new El("body");
+  body3.add(card("Izinkan Muse membuka example.com?", [btn("Izinkan"), btn("Tolak")]));
+  assert.equal(runFinder(body3).length, 1);
+  ok("unmarked context must be prose outside button labels");
+}
+
+// 20. Fingerprint: short numbers are meaning, volatile numbers
+// (clock, long ids) are masked; button count is included.
+{
+  const fpOf = (text, buttons = [btn("Allow"), btn("Deny")]) => {
+    const body = new El("body");
+    body.add(card(text, buttons, marked));
+    return runFinder(body)[0].fingerprint;
+  };
+  assert.notEqual(
+    fpOf("Approve 2 items for the team today"),
+    fpOf("Approve 3 items for the team today"),
+    "combined count change re-reports",
+  );
+  assert.notEqual(
+    fpOf("Approve order 123 for the team"),
+    fpOf("Approve order 124 for the team"),
+    "repeat card with a new short number is a new card",
+  );
+  assert.equal(
+    fpOf("Approve item 1234567890 for the team"),
+    fpOf("Approve item 1234567899 for the team"),
+    "long id/timestamp masked",
+  );
+  assert.equal(
+    fpOf("Approve this at 10:15 today please"),
+    fpOf("Approve this at 10:16 today please"),
+    "clock time masked",
+  );
+  assert.notEqual(
+    fpOf("Approve these items for the team"),
+    fpOf("Approve these items for the team",
+      [btn("Allow"), btn("Allow"), btn("Deny")]),
+    "button count change re-reports",
+  );
+  ok("fingerprint keeps short numbers, masks volatile ones, counts buttons");
+}
+
+// 21. Scan lifecycle: an identical repeat card after Gone is
+// reported again (clicked/throttle state cleared on Gone), and
+// a combined card whose text changes re-reports under its new
+// fingerprint while the old one is still clicked.
+{
+  const scanSrc = rust
+    .split("  var lastSentAt = {{}};")[1]
+    .split("  window.__museDeckAutoApproveScan = scan;")[0]
+    .replaceAll("{{", "\u0001").replaceAll("}}", "\u0002")
+    .replaceAll("\u0001", "{").replaceAll("\u0002", "}");
+  const body = new El("body");
+  const sent = [];
+  const sandbox = {
+    document: {
+      body,
+      documentElement: body,
+      readyState: "complete",
+      querySelectorAll: (sel) => body.querySelectorAll(sel),
+    },
+    location: { pathname: "/chat/abc" },
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    setTimeout: (fn) => { fn(); return 0; },
+    console,
+  };
+  sandbox.window = sandbox;
+  sandbox.sent = sent;
+  sandbox.__museDeckAutoApproveClicked = {};
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${core}\n` +
+      `function enabled() { return true; }\n` +
+      `function send(kind, payload) { sent.push([kind, payload]); }\n` +
+      `var lastSentAt = {};\n${scanSrc}\nthis.__scan = scan;`,
+    sandbox,
+  );
+  const addCard = (text) => {
+    body.children = [];
+    body.add(card(text, [btn("Allow"), btn("Deny")], marked));
+  };
+  addCard("Allow Muse to open example.com?");
+  sandbox.__scan();
+  assert.equal(sent.filter(([k]) => k === "card").length, 1, "first report");
+  const fp = sent[0][1].fingerprint;
+  sandbox.__museDeckAutoApproveClicked[fp] = true;
+  sandbox.__scan();
+  assert.equal(sent.filter(([k]) => k === "card").length, 1,
+    "clicked card not re-reported while present");
+  // Combined-style text change while old fingerprint clicked:
+  // the changed card is a new fingerprint and re-reports.
+  addCard("Allow Muse to open example.com and send the summary?");
+  sandbox.__scan();
+  assert.equal(sent.filter(([k]) => k === "card").length, 2,
+    "changed combined text re-reports");
+  assert.ok(sent.some(([k, p]) => k === "gone" && p.fingerprint === fp),
+    "old fingerprint reported gone");
+  assert.equal(sandbox.__museDeckAutoApproveClicked[fp], undefined,
+    "gone clears clicked state");
+  // Card disappears entirely, then an identical card returns:
+  // it must report (and be clickable) again immediately.
+  body.children = [];
+  sandbox.__scan();
+  addCard("Allow Muse to open example.com and send the summary?");
+  sandbox.__scan();
+  assert.equal(sent.filter(([k]) => k === "card").length, 3,
+    "identical repeat after gone re-reports");
+  ok("scan: gone clears clicked/throttle, repeat + combined change re-report");
 }
 
 console.log(`\nALL ${passed} CHECKS PASSED`);

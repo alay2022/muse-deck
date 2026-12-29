@@ -60,15 +60,32 @@ updating must never be forced through onboarding.
   signals. Windows `--accept-lang` is part of the identical browser
   args built once at startup.
 - Auto-approve (`src-tauri/src/autoapprove.rs`, Android
-  `AutoApprove.kt`, docs/auto-approve.md): off by default per
-  account, first enable requires the warning acknowledgement,
-  trusted site/category/chat only, checkout/payment/order/price
-  cards never auto-clicked even when trusted, unknown cards go
-  to the decision inbox unclicked. Trust decisions stay native —
-  only the on/off flag is pushed into the page; the click is
-  fingerprint-bound and re-verified in-page. Backup import
-  forces it off. Keep the Rust/Kotlin/page keyword lists and
-  finder core in sync (tests/auto-approve.test.mjs).
+  `AutoApprove.kt`, docs/auto-approve.md): **on by default per
+  account, approve ALL (owner decision, DWYOR)** — every
+  recognised card clicks, including send/post/upload, connector
+  writes, delete/destructive, checkout/payment/order/price, and
+  Always allow when nothing narrower is offered; no trust list
+  needed. A stored off (opt-out) stays off; first manual enable
+  requires the DWYOR warning acknowledgement and always selects
+  ALL; backup import forces it off. Gates (locked / sleeping /
+  route blocked) still stop clicks, and unrecognised cards go
+  to the decision inbox unclicked. The legacy trusted-only path
+  (site/category/chat + smart, money/destructive/Always-allow
+  gated) exists only for a stored `approve_all = false`; no UI
+  selects it. Decisions stay native — only the on/off flag is
+  pushed into the page; the click is fingerprint-bound,
+  probe-verified, one per card, and logged. Finder ranks:
+  Allow once 0, Allow 1, action 2, Always allow 3,
+  navigation-ish (View/Read/Open/Check) 4 — nav never steals
+  the click from Always allow, pure details/more is never a
+  candidate, Send/Post stay 2; legacy Always-allow gate is
+  rank 3 exactly. Unmarked context must be prose outside the
+  button labels. Fingerprint masks only clock/long numbers
+  (short counts are meaning) and includes button count; Gone
+  clears clicked/throttle so an identical repeat re-reports.
+  Combined marked cap is 32 buttons. Keep the
+  Rust/Kotlin/page keyword lists and finder core in sync
+  (tests/auto-approve.test.mjs).
 - Folders/projects (`src-tauri/src/organize.rs`, Android
   `Organize.kt`): folders group accounts (deleting one ungroups,
   never deletes accounts); projects hold saved side chats
@@ -199,8 +216,30 @@ updating must never be forced through onboarding.
 - Microphone/camera (`src-tauri/src/media.rs`): per account+host+kind
   decisions, prompt on first use (Allow once memory-only, Always/Block
   stored + revocable), only `muse.ai` hosts may prompt. Granting the
-  mic must never unblock `RTCPeerConnection` or weaken geolocation
-  Block — voice input is not a WebRTC leak path.
+  mic must never weaken geolocation Block. Voice call is ICE-TCP
+  only (`src-tauri/src/voice_tcp.js`, byte-identical twin in Android
+  `Isolation.kt`, tests/voice-call.test.mjs): UDP candidates/STUN
+  stripped, TURN forced to TCP (constructor AND
+  `setConfiguration`; `turns:` transport=udp stripped), no relay
+  policy forced, browser AEC merged as ideal and never
+  page-disableable. The wrapper prototype must not chain to the
+  native RTC prototype (native constructor recoverable via
+  `Object.getPrototypeOf`), and `getUserMedia` stays locked on
+  `MediaDevices.prototype`, not just the instance. Default on; the
+  Privacy full-block toggle (`block_voice_call`, legacy
+  `blockWebrtc` ignored on load) is the explicit opt-out. Calls run
+  only on a proven route or explicit Direct (Android: CONNECTED+IP
+  proven or no-VPN mode) and close on route change/lock/sleep;
+  Android revocation latches the old page blocked
+  (`__museDeckBlockVoiceCalls`), not just close-and-reload.
+  Desktop isolation configs are HMAC-signed live applies (key only
+  in the init closure); boot always uses the embedded config and
+  never reads a stored localStorage envelope (signed-envelope
+  replay), native reassert after load is authoritative. Copy
+  stays honest: Windows TCP media follows the route policy,
+  macOS/Linux/Android TCP media may exit direct/tunnel by route
+  and the media server sees that IP (DWYOR); embedded frames on
+  macOS/Linux that miss the init script keep native WebRTC.
 - Account-view bounds are clamped in Rust (`clamp_bounds`) inside the
   window and below the toolbar. Never apply a frontend-reported rect
   unclamped: that is how the account view covered the toolbar (dead

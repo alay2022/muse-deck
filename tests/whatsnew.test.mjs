@@ -41,12 +41,24 @@ ok("next feature release re-arms the tour exactly once");
 
 console.log(`\nALL ${passed} CHECKS PASSED`);
 
-// Smart auto-approve step exists, EN+ID, targets a visible element.
+// Approve-ALL step exists, EN+ID, targets a visible element;
+// the regular tour carries the same step after accounts/no-VPN.
 import { readFileSync } from "node:fs";
 const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
 const i18n = readFileSync(new URL("../src/i18n.ts", import.meta.url), "utf8");
-assert.match(main, /whatsNewSmartTitle/);
-assert.match(main, /target: "#decision-bell", titleKey: "whatsNewSmartTitle"/);
-assert.match(i18n, /Smart auto-approve \(DWYOR\)/);
-assert.match(i18n, /Auto-approve smart \(DWYOR\)/);
-ok("smart auto-approve whats-new step EN+ID, visible target");
+assert.match(main, /whatsNewApproveAllTitle/);
+assert.match(main, /target: "#decision-bell", titleKey: "whatsNewApproveAllTitle"/);
+assert.match(i18n, /Auto-approve ALL, on by default \(DWYOR\)/);
+assert.match(i18n, /Auto-approve SEMUA, nyala secara bawaan \(DWYOR\)/);
+assert.ok(!main.includes("whatsNewSmart"), "orphan smart whats-new keys gone");
+assert.ok(!i18n.includes("whatsNewSmart"), "orphan smart i18n keys gone");
+const tourAt = main.indexOf("const TOUR_STEPS");
+const noVpnAt = main.indexOf('titleKey: "tourNoVpnTitle"', tourAt);
+const approveAt = main.indexOf('titleKey: "tourApproveAllTitle"', tourAt);
+const usageAt = main.indexOf('titleKey: "tourUsageTitle"', tourAt);
+assert.ok(noVpnAt > tourAt && approveAt > noVpnAt && approveAt < usageAt,
+  "regular tour approve-ALL step sits after accounts/no-VPN");
+assert.match(main, /target: "#decision-bell",\s*\n\s*fallbackTarget: "\.accounts",\s*\n\s*titleKey: "tourApproveAllTitle"/);
+assert.match(i18n, /tourApproveAllTitle:/);
+assert.match(i18n, /tourApproveAllBody:/);
+ok("approve-ALL whats-new + regular tour step EN+ID, visible target");

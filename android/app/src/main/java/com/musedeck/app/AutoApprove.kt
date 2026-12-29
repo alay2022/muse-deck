@@ -3,31 +3,39 @@ package com.musedeck.app
 /**
  * Auto-approve per akun untuk kartu persetujuan muse.ai.
  *
- * Mati secara bawaan untuk setiap akun. Saat pengguna menyalakannya
- * untuk satu akun (sesudah peringatan eksplisit), kartu persetujuan
- * — pasangan tombol Allow + Deny yang terlihat dalam satu kontainer
- * kartu — hanya diklik bila situs yang disebut kartu, kategori aksi
- * dari teks kartu, atau chat saat ini ada di daftar percaya akun
- * itu. Kartu tak dikenal tidak pernah diklik; kartu itu muncul di
- * panel keputusan dengan tombol percaya sekali ketuk. Kartu
- * checkout/pembelian/pembayaran/order/harga tidak pernah
- * di-auto-klik, walau dipercaya (lihat [isCheckoutText]).
+ * DWYOR — keputusan pemilik: NYALA secara bawaan untuk setiap
+ * akun dan approve ALL, tanpa pengecualian. Setiap kartu
+ * persetujuan yang terdeteksi — pasangan tombol Allow + Deny
+ * yang terlihat dalam satu kontainer kartu — diklik Allow-nya,
+ * termasuk kirim/posting/unggah, tulisan konektor, hapus/
+ * destruktif, pembayaran/checkout/order/harga, dan
+ * Always allow (rank 3). Tidak ada gerbang checkout,
+ * destruktif, kategori, atau daftar percaya di mode ALL.
+ * Pengguna bisa mematikannya kapan saja di dialog
+ * auto-approve akun; akun yang sudah dimatikan tetap mati,
+ * dan impor backup tetap memaksanya mati (forceOff).
  *
- * Keputusan percaya hidup di Kotlin, tidak pernah di halaman:
- * script halaman hanya mendeteksi kartu dan melaporkannya lewat
- * bridge per-akun (akun terikat objek WebView-nya). Satu-satunya
- * config yang didorong ke halaman adalah bendera nyala/mati;
- * halaman yang memalsukan bendera/laporan tidak mendapat apa-apa,
- * karena Kotlin memeriksa ulang enabled/route/tidur, menurunkan
- * ulang kategori + vonis checkout dari teks kartu, dan script klik
- * yang dievaluasi balik mencari kartu persisnya lewat fingerprint,
- * memverifikasi ulang pasangan tombol, teks laporan, dan guard
- * checkout sebelum mengklik Allow tepat sekali.
+ * Mode lama (approveAll = false, hanya dari data tersimpan
+ * lama) tetap utuh: hanya situs/kategori/chat dipercaya atau
+ * smart risiko-rendah yang diklik, kartu uang/destruktif dan
+ * Always allow menunggu di panel keputusan.
+ *
+ * Keputusan hidup di Kotlin, tidak pernah di halaman: script
+ * halaman hanya mendeteksi kartu dan melaporkannya lewat
+ * bridge per-akun (akun terikat objek WebView-nya). Satu-
+ * satunya config yang didorong ke halaman adalah bendera
+ * nyala/mati; halaman yang memalsukan bendera/laporan tidak
+ * mendapat apa-apa, karena Kotlin memeriksa ulang
+ * enabled/route/tidur dan script klik yang dievaluasi balik
+ * mencari kartu persisnya lewat fingerprint, memverifikasi
+ * ulang pasangan tombol + teks laporan, lalu mengklik Allow
+ * tepat sekali. Di mode lama script klik juga memeriksa
+ * ulang guard checkout/destruktif/rank/baca-saja.
  *
  * Deteksi bersifat heuristik — muse.ai tidak menyediakan API
  * persetujuan dan DOM kartu aslinya belum terverifikasi terhadap
  * script ini. Kartu yang tidak cocok aturan pasangan/kontainer/
- * konteks dibiarkan untuk pengguna: mode gagal yang aman.
+ * konteks dibiarkan untuk pengguna.
  *
  * Cermin desktop `src-tauri/src/autoapprove.rs`: kategori, kata
  * kunci, dan inti script halaman harus tetap sama (tes kontrak
@@ -82,7 +90,7 @@ private val CATEGORY_RULES: List<Pair<String, List<String>>> = listOf(
     )
 )
 
-/** Kata uang EN/ID: kartu yang memuatnya tidak pernah di-auto-klik. */
+/** Kata uang EN/ID: gerbang mode lama saja; mode ALL mengkliknya. */
 val AUTO_APPROVE_CHECKOUT_KEYWORDS = listOf(
     "checkout", "buy", "buying", "purchase", "purchasing", "pay",
     "paying", "payment", "paid", "order", "ordering", "price",
@@ -98,15 +106,23 @@ val AUTO_APPROVE_CHECKOUT_KEYWORDS = listOf(
 )
 
 data class AutoApproveConfig(
-    val enabled: Boolean = false,
-    /** Smart opt-in: low-risk auto, destructive/money gate. DWYOR. */
+    /** Nyala secara bawaan (DWYOR); mati hanya atas pilihan pengguna / impor backup. */
+    val enabled: Boolean = true,
+    /** Approve ALL tanpa pengecualian; false = mode lama percaya/smart. */
+    val approveAll: Boolean = true,
+    /** Mode lama: smart risiko-rendah, destruktif/uang menunggu. */
     val smart: Boolean = false,
     val warned: Boolean = false,
     val trustedSites: List<String> = emptyList(),
     val trustedCategories: List<String> = emptyList(),
     val trustedChats: List<String> = emptyList()
 ) {
-    /** Perbaiki config termuat: entri valid saja, dedupe, cap. */
+    /**
+     * Perbaiki config termuat: entri valid saja, dedupe, cap.
+     * forceOff (impor backup) mematikan enabled/smart/warned;
+     * approveAll tidak disentuh (tetap true secara bawaan),
+     * jadi menyalakan lagi sesudah impor = approve ALL.
+     */
     fun sanitized(forceOff: Boolean = false): AutoApproveConfig = copy(
         enabled = if (forceOff) false else enabled,
         smart = if (forceOff) false else smart,
@@ -137,6 +153,31 @@ data class AutoApproveConfig(
             else -> this
         }
 }
+
+/**
+ * Config dari data tersimpan: field yang hilang (data lama)
+ * memakai bawaan baru — enabled/approveAll nyala, smart/
+ * warned mati. Nilai eksplisit selalu menang: enabled=false
+ * tersimpan tetap mati, enabled=true lama meluas ke ALL
+ * karena approveAll yang hilang = true.
+ */
+fun autoApproveConfigFromStored(
+    enabled: Boolean?,
+    approveAll: Boolean?,
+    smart: Boolean?,
+    warned: Boolean?,
+    trustedSites: List<String>,
+    trustedCategories: List<String>,
+    trustedChats: List<String>
+): AutoApproveConfig = AutoApproveConfig(
+    enabled = enabled ?: true,
+    approveAll = approveAll ?: true,
+    smart = smart ?: false,
+    warned = warned ?: false,
+    trustedSites = trustedSites,
+    trustedCategories = trustedCategories,
+    trustedChats = trustedChats
+).sanitized()
 
 private fun sanitizeTrustList(
     raw: List<String>,
@@ -208,7 +249,7 @@ data class ApprovalCard(
     val fingerprint: String,
     val site: String,
     val summary: String,
-    /** 3 = Always allow (standing grant), never auto-clicked. */
+    /** 3 = Always allow (standing grant); mode ALL tetap mengkliknya, mode lama tidak. */
     val rank: Int = 3
 ) {
     /**
@@ -245,7 +286,7 @@ data class ApprovalCard(
 
 /**
  * Aksi konektor baca-saja (cek kalender, baca email, daftar
- * issue) adalah tier konektor risiko rendah: mode smart boleh
+ * issue) adalah tier konektor risiko rendah: mode smart lama boleh
  * auto-approve, tulisan konektor tetap butuh kepercayaan. Kartu
  * hanya dihitung baca bila menyebut layanan/konektor + kata
  * baca, dan tidak ada kata tulis di mana pun. Cermin Rust.
@@ -329,8 +370,9 @@ fun autoApproveCategoryFor(text: String, namesSite: Boolean): String? {
 }
 
 /**
- * Guard kartu uang: kata checkout/pembelian/pembayaran/order/harga
- * EN/ID atau nominal mata uang. Diperiksa sebelum kepercayaan.
+ * Guard kartu uang mode lama: kata checkout/pembelian/
+ * pembayaran/order/harga EN/ID atau nominal mata uang.
+ * Mode ALL tidak memeriksanya.
  */
 fun isCheckoutText(text: String): Boolean {
     val lower = text.lowercase()
@@ -405,7 +447,8 @@ fun isDestructiveText(text: String): Boolean {
 }
 
 enum class AutoApproveMatchedBy(val wire: String) {
-    SITE("site"), CATEGORY("category"), CHAT("chat"), SMART("smart")
+    ALL("all"), SITE("site"), CATEGORY("category"),
+    CHAT("chat"), SMART("smart")
 }
 
 sealed interface AutoApproveDecision {
@@ -427,10 +470,18 @@ fun autoApproveDecide(
     chatPath: String
 ): AutoApproveDecision {
     if (!config.enabled || !gatesOpen) return AutoApproveDecision.Ignore
+    // DWYOR approve ALL: tanpa gerbang checkout/destruktif/
+    // rank/kategori/percaya. Mode lama di bawah tidak berubah.
+    if (config.approveAll) {
+        return AutoApproveDecision.Click(AutoApproveMatchedBy.ALL)
+    }
     if (card.isCheckout() || isDestructiveText(card.summary)) {
         return AutoApproveDecision.Pending(checkout = card.isCheckout())
     }
-    if (card.rank >= 3) {
+    // Rank 3 persis = Always allow (hibah tetap), gerbang mode
+    // lama. Rank 4 = label navigasi (View/Read/Open/Check) di
+    // bawah Always allow, bukan hibah tetap.
+    if (card.rank == 3) {
         return AutoApproveDecision.Pending(checkout = false)
     }
     if (card.site.isNotEmpty() && card.site in config.trustedSites &&
@@ -477,6 +528,8 @@ data class PendingApprovalCard(
     val summary: String,
     val checkout: Boolean,
     val destructive: Boolean = false,
+    /** Rank tombol Allow laporan asli; evaluasi ulang memakainya. */
+    val rank: Int = 3,
     val firstSeenMs: Long
 )
 
@@ -501,7 +554,7 @@ data class AutoApproveLogEntry(
                 .joinToString("")
                 .take(AUTO_APPROVE_LOG_SUMMARY_CAP),
             matchedBy = matchedBy.takeIf {
-                it in setOf("site", "category", "chat", "smart")
+                it in setOf("all", "site", "category", "chat", "smart")
             } ?: ""
         )
     }
@@ -532,8 +585,9 @@ private val PAGE_CORE = """
   var ALLOW_ONCE = /^(allow once|approve once|izinkan sekali|setujui sekali)\b/;
   var ALLOW = /^(allow|approve|accept|izinkan|setujui|terima)\b/;
   var ALLOW_ALWAYS = /^(always allow|always approve|selalu izinkan|selalu setujui)\b/;
-  var ACTION_ALLOW = /^(send|post|publish|share|reply|comment|create|update|edit|add|invite|join|follow|connect|grant|authorize|read|search|check|view|list|fetch|find|open|download|kirim|posting|publikasikan|bagikan|balas|komentar|buat|ubah|tambah|undang|gabung|ikuti|hubungkan|baca|cari|cek|lihat|tampilkan|buka|unduh|periksa)\b/;
-  var DENY = /^(deny|reject|decline|cancel|not now|skip|dismiss|no|don't|do not|tolak|batalkan|batal|lewati|nanti saja|tidak|jangan)\b/;
+  var ACTION_ALLOW = /^(send|post|publish|share|reply|comment|create|update|edit|add|invite|join|follow|connect|grant|authorize|read|search|check|view|list|fetch|find|open|download|delete|remove|pay|buy|checkout|confirm|proceed|yes|run|execute|upload|transfer|subscribe|order|book|schedule|kirim|posting|publikasikan|bagikan|balas|komentar|buat|ubah|tambah|undang|gabung|ikuti|hubungkan|baca|cari|cek|lihat|tampilkan|buka|unduh|periksa|hapus|bayar|beli|konfirmasi|lanjut|ya|jalankan|unggah|berlangganan|pesan)\b/;
+  var NAV_ACTION = /^(view|read|open|check|see|show|buka|lihat|baca|cek|periksa|tampilkan)\b/;
+  var DENY = /^(deny|reject|decline|cancel|not now|skip|dismiss|no|don't|do not|keep|tolak|batalkan|batal|lewati|nanti saja|tidak|jangan|pertahankan)\b/;
   var CONTEXT = /(allow|approve|permission|izinkan|setujui|persetujuan)/;
   var STRONG_CONTEXT = /(needs? (your )?approval|approval required|waiting for (your )?approval|permission|membutuhkan persetujuan|perlu persetujuan|menunggu persetujuan|meminta izin|izin untuk)/;
   var MARKER = '[data-testid="hatch-inline-approval-card"]';
@@ -571,7 +625,14 @@ private val PAGE_CORE = """
 
   function fingerprint(text) {
     var h1 = 0x811c9dc5, h2 = 0x01000193;
-    var s = text.toLowerCase().replace(/[0-9]+/g, '#') + '|' + location.pathname;
+    // Mask only volatile numbers (clock times, long ids /
+    // timestamps). Short numbers are meaning: a combined card
+    // going from 3 items to 2, or a repeat card for order 124
+    // after order 123, must not share the clicked fingerprint
+    // and stall forever.
+    var s = text.toLowerCase()
+      .replace(/[0-9]{1,2}:[0-9]{2}(:[0-9]{2})?/g, '#time')
+      .replace(/[0-9]{6,}/g, '#') + '|' + location.pathname;
     for (var i = 0; i < s.length; i++) {
       var c = s.charCodeAt(i);
       h1 = Math.imul(h1 ^ c, 0x01000193);
@@ -608,16 +669,46 @@ private val PAGE_CORE = """
   }
 
   // Least privilege first: Allow once beats plain Allow, which
-  // beats an action label (Send, Post, ...), which beats
-  // Always allow (a standing grant, only when nothing narrower
-  // is offered). -1 = not an approval button at all.
+  // beats an action label (Send, Post, Delete, Pay, ...), which
+  // beats Always allow (a standing grant, only when nothing
+  // narrower is offered). Navigation-ish verbs (View, Read,
+  // Open, Check, ...) rank BELOW Always allow: they are often
+  // just "look at it" buttons sitting next to the real grant,
+  // and clicking View details instead of Always allow approves
+  // nothing and stalls the card. A pure details/more label is
+  // never an approval button. Send/Post keep rank 2.
+  // -1 = not an approval button at all.
   function allowRank(text) {
     if (!text || text.length > 40) return -1;
     if (ALLOW_ONCE.test(text)) return 0;
     if (ALLOW.test(text)) return 1;
-    if (ACTION_ALLOW.test(text)) return 2;
     if (ALLOW_ALWAYS.test(text)) return 3;
+    if (/^(details?|more|learn more|detail|selengkapnya)\b/.test(text)) {
+      return -1;
+    }
+    if (/^(view|see|show|open|read|check|lihat|buka|baca|cek|periksa|tampilkan)\s+(details?|more|detail|selengkapnya|all|semua)\b/.test(text)) {
+      return -1;
+    }
+    if (NAV_ACTION.test(text)) return 4;
+    if (ACTION_ALLOW.test(text)) return 2;
     return -1;
+  }
+
+  // Card text with one occurrence of each button label removed
+  // (the button's own occurrence, normally the last). Approval
+  // context must come from prose outside the buttons: a fake
+  // widget whose only "allow" is its Allow button label is not
+  // an approval card, while "Allow Muse to ...? Allow Deny"
+  // keeps its prose context.
+  function contextText(cardText, buttons) {
+    var lower = cardText.toLowerCase();
+    for (var i = 0; i < buttons.length; i++) {
+      var lbl = label(buttons[i]);
+      if (!lbl) continue;
+      var at = lower.lastIndexOf(lbl);
+      if (at >= 0) lower = lower.slice(0, at) + ' ' + lower.slice(at + lbl.length);
+    }
+    return lower;
   }
 
   // Find approval cards. Connector/action cards often label the
@@ -626,8 +717,9 @@ private val PAGE_CORE = """
   // the approval testid is trusted as a card wherever it sits;
   // an unmarked action-labelled pair, or any pair inside the
   // transcript, needs explicit approval wording in the card
-  // text. A container holding more than one Deny is a combined
-  // card whose items cannot be told apart here: left alone.
+  // text. A marked card may be combined (several items, several
+  // Deny/action buttons): the lowest-rank Allow in it wins.
+  // Unmarked containers stay strict: exactly one Deny.
   function findCards() {
     var buttons = document.querySelectorAll('button, [role="button"]');
     var cards = [];
@@ -639,20 +731,18 @@ private val PAGE_CORE = """
       var markedRoot = allowBtn.closest ? allowBtn.closest(MARKER) : null;
       if (markedRoot) {
         var rootButtons = markedRoot.querySelectorAll('button, [role="button"]');
-        if (rootButtons.length > 16) continue;
+        if (rootButtons.length > 32) continue;
         var rootDenies = 0;
-        var rootAllows = 0;
         for (var d = 0; d < rootButtons.length; d++) {
           if (rootButtons[d] === allowBtn || !visible(rootButtons[d])) continue;
           var denyLabel = label(rootButtons[d]);
           if (!denyLabel || denyLabel.length > 40) continue;
           if (DENY.test(denyLabel)) rootDenies++;
-          // Another allow/action button = combined multi-item
-          // card (per-item Allow + one Deny): never guess which
-          // item. Always-allow (rank 3) beside Allow once is fine.
-          else if (allowRank(denyLabel) >= 0 && allowRank(denyLabel) <= 2) rootAllows++;
+          // Other allow/action buttons are fine here: a marked
+          // combined card is approved as a whole, lowest rank
+          // first (dedupe below keeps the lowest-rank entry).
         }
-        if (rootDenies !== 1 || rootAllows > 0) continue;
+        if (rootDenies < 1) continue;
         var rootText = normalize(markedRoot.innerText || markedRoot.textContent || '');
         if (rootText.length < 10 || rootText.length > 4000) continue;
         var seenRoot = -1;
@@ -664,7 +754,7 @@ private val PAGE_CORE = """
           allowBtn: allowBtn,
           rank: rank,
           text: rootText,
-          fingerprint: fingerprint(rootText)
+          fingerprint: fingerprint(rootText + '|' + rootButtons.length + '|' + rootDenies)
         };
         if (seenRoot >= 0) {
           if (rank < cards[seenRoot].rank) cards[seenRoot] = rootEntry;
@@ -676,13 +766,14 @@ private val PAGE_CORE = """
       }
       var node = allowBtn.parentElement;
       var container = null;
+      var containerButtons = null;
       var denyCount = 0;
       for (var depth = 0; node && depth < 10; depth++) {
         if (node === document.body || node === document.documentElement) break;
         var inner = node.querySelectorAll('button, [role="button"]');
         var markedNode = node.matches && node.matches(MARKER);
         if (inner.length > 8 && !markedNode) break;
-        if (inner.length > 16) break;
+        if (inner.length > (markedNode ? 32 : 16)) break;
         var found = 0;
         for (var j = 0; j < inner.length; j++) {
           if (inner[j] === allowBtn || !visible(inner[j])) continue;
@@ -691,6 +782,7 @@ private val PAGE_CORE = """
         }
         if (found > 0) {
           container = node;
+          containerButtons = inner;
           denyCount = found;
           break;
         }
@@ -699,11 +791,11 @@ private val PAGE_CORE = """
       if (!container || denyCount !== 1) continue;
       var cardText = normalize(container.innerText || container.textContent || '');
       if (cardText.length < 10 || cardText.length > 1200) continue;
-      var lower = cardText.toLowerCase();
       var marked = !!(allowBtn.closest && allowBtn.closest(MARKER));
+      var lower = contextText(cardText, containerButtons || []);
       var strong = STRONG_CONTEXT.test(lower);
       if (!marked && !strong && !CONTEXT.test(lower)) continue;
-      if (!marked && rank === 2 && !strong) continue;
+      if (!marked && rank >= 2 && rank !== 3 && !strong) continue;
       var inLog = !!(allowBtn.closest && allowBtn.closest('[role="log"]'));
       if (inLog && !marked) continue;
       var existing = -1;
@@ -715,7 +807,7 @@ private val PAGE_CORE = """
         allowBtn: allowBtn,
         rank: rank,
         text: cardText,
-        fingerprint: fingerprint(cardText)
+        fingerprint: fingerprint(cardText + '|' + (containerButtons ? containerButtons.length : 0))
       };
       if (existing >= 0) {
         if (rank < cards[existing].rank) cards[existing] = entry;
@@ -794,7 +886,15 @@ $BRIDGE_SEND
       }]);
     }
     for (var fp in present) {
-      if (!stillPresent[fp]) queue.push(['gone', { fingerprint: fp }]);
+      if (!stillPresent[fp]) {
+        queue.push(['gone', { fingerprint: fp }]);
+        // Gone means that card instance ended: forget its
+        // clicked/throttle state so an identical repeat card
+        // later is reported and clicked again instead of
+        // stalling on the old fingerprint forever.
+        delete window.__museDeckAutoApproveClicked[fp];
+        delete lastSentAt[fp];
+      }
     }
     present = stillPresent;
     queue.forEach(function (item, index) {
@@ -819,16 +919,20 @@ fun autoApproveUpdateScript(enabled: Boolean): String {
 }
 
 /**
- * Script klik yang dievaluasi Kotlin sesudah keputusan percaya.
+ * Script klik yang dievaluasi Kotlin sesudah keputusan.
  * Mencari ulang kartu persisnya lewat fingerprint, memverifikasi
- * pasangan Allow+Deny terlihat, teks laporan benar bagian teks
- * kartu, dan guard checkout pada teks kartu utuh, lalu mengklik
- * Allow sekali dan mengonfirmasi balik.
+ * pasangan Allow+Deny terlihat dan teks laporan benar bagian
+ * teks kartu, lalu mengklik Allow sekali dan mengonfirmasi
+ * balik. Mode lama juga memeriksa guard checkout/destruktif/
+ * rank/baca-saja pada teks kartu utuh; [approveAll] (DWYOR,
+ * hanya dari config tersimpan di Kotlin) melewati guard itu —
+ * fingerprint, probe, bendera nyala, dan sekali-klik tetap.
  */
 fun autoApproveClickScript(
     fingerprint: String,
     summary: String,
-    readOnlyGuard: Boolean = false
+    readOnlyGuard: Boolean = false,
+    approveAll: Boolean = false
 ): String {
     val fpJson = jsonQuote(fingerprint)
     val probeJson = jsonQuote(summary.take(120))
@@ -844,6 +948,7 @@ $BRIDGE_SEND
   function isDestructive(text) { return DESTRUCTIVE.test(text.toLowerCase()); }
   var WRITE = /(^|[^a-z0-9])(send|post|publish|upload|share|create|update|edit|delete|remove|reply|comment|invite|add|move|rename|archive|mark|star|follow|join|connect|grant|authorize|save|write|compose|kirim|mengirim|posting|memposting|unggah|mengunggah|bagikan|membagikan|buat|membuat|ubah|mengubah|hapus|menghapus|balas|membalas|komentar|undang|mengundang|tambah|menambah|pindah|memindahkan|simpan|menyimpan|tulis|menulis|hubungkan|menghubungkan|ikuti|mengikuti|gabung|bergabung|tandai|menandai|arsipkan|mengarsipkan|sending|uploading|sharing|creating|updating|editing|replying|commenting|inviting|adding|moving|renaming|archiving|marking|following|joining|connecting|granting|authorizing|saving|writing|composing|book|booking|schedule|scheduling|forward|forwarding|merge|merging|enable|enabling|change|changing|cancel|canceling|cancelling|transfer|transferring|run|running|execute|executing|charge|charging|authorize access|grant access|jadwalkan|menjadwalkan|teruskan|meneruskan|gabungkan|mengaktifkan|aktifkan|batalkan|membatalkan|jalankan|menjalankan|eksekusi|mengakses akun|accept|accepting|close|closing|label|labeling|organise|organising|organize|organizing|submit|submitting|install|installing|respond|responding|react|reacting|pin|pinning|unpin|mute|muting|unmute|block|blocking|unblock|report|reporting|vote|voting|assign|assigning|rsvp|terima|menerima|tutup|menutup|rapikan|merapikan|ajukan|mengajukan|pasang|memasang|beri label|keluarkan|blokir|memblokir|laporkan|melaporkan|tetapkan|menetapkan|disable|disabling|export|exporting|unsubscribe|unfollow|sign in|log in|login|modify|modifying|reserve|reserving|clear|kirimkan|tambahkan|perbarui|memperbarui|matikan|ganti|mengganti)([^a-z0-9]|\u0024)/;
   var readOnlyGuard = $readOnlyGuard;
+  var approveAll = $approveAll;
   var target = $fpJson;
   var probe = $probeJson;
   if (window.__museDeckAutoApproveClicked[target]) return;
@@ -853,10 +958,10 @@ $BRIDGE_SEND
     var card = cards[i];
     if (card.fingerprint !== target) continue;
     if (probe && card.text.indexOf(probe) < 0) break;
-    if (isCheckout(card.text)) break;
-    if (isDestructive(card.text)) break;
-    if (card.rank >= 3) break;
-    if (readOnlyGuard && WRITE.test(card.text.toLowerCase())) break;
+    if (!approveAll && isCheckout(card.text)) break;
+    if (!approveAll && isDestructive(card.text)) break;
+    if (!approveAll && card.rank === 3) break;
+    if (!approveAll && readOnlyGuard && WRITE.test(card.text.toLowerCase())) break;
     try {
       if (localStorage.getItem('__museDeckAutoApprove') !== '1') break;
     } catch (e) { break; }

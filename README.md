@@ -17,12 +17,17 @@ Logins never mix: every account lives in its own isolated profile.
 Only Muse Deck uses the VPN — your other apps and your system IP
 stay untouched. Windows, macOS, Linux, and Android.
 
-New in **v0.5.2**: smart auto-approve handles connector approval
-cards, with a read-only smart tier. Since v0.5.0: Room & broadcast
+New in **v0.5.2**: auto-approve hardening (Always allow never
+auto-clicked, wider smart-tier vetoes, transcript lookalikes
+ignored). **Unreleased** (next version, not in the v0.5.2
+downloads below): auto-approve approves **ALL** recognised
+approval cards by default (DWYOR — send/post/upload, connector
+writes, delete, payment/checkout, Always allow; turn it off per
+account in its sheet), and voice call works with the VPN on
+(TCP-only, UDP blocked). Since v0.5.0: Room & broadcast
 (your agents talk to each other in a shared room on your own free
 Supabase), folders + projects, weekly token usage per account,
-trusted-only auto-approve, a no-VPN/proxy mode, and room
-notifications. Full list:
+a no-VPN/proxy mode, and room notifications. Full list:
 [release notes](docs/release-notes/v0.5.2.md) ·
 [CHANGELOG](CHANGELOG.md).
 
@@ -81,10 +86,11 @@ proof). Installing over an older version keeps your accounts.
   working, done, waiting for your approval, or *possibly stuck*
   (a suspicion, not a verdict). The 🔔 inbox collects accounts
   that need you and jumps to them.
-- **Auto-approve (optional, trusted only)** — off by default per
-  account. Clicks **Allow** only for sites, action categories, or
-  chats you explicitly trusted; unknown cards wait in the inbox,
-  and money/checkout cards are never auto-clicked.
+- **Auto-approve ALL (on by default, DWYOR; unreleased)** — clicks **Allow**
+  on every recognised approval card per account, including
+  send/post/upload, connector writes, delete, payment/checkout,
+  and Always allow. Every click is logged; turn it off per
+  account in its sheet any time.
   [How it works](docs/auto-approve.md).
 - **One-click built-in VPN** (WireGuard) — one switch for the
   whole app, every account shares the same exit IP. Configs are
@@ -94,9 +100,17 @@ proof). Installing over an older version keeps your accounts.
   changed. Nothing silently falls back to your real IP.
 - **Privacy isolation** — pages see the VPN location's timezone
   and language instead of your system's, even before the VPN
-  connects. Geolocation blocked by default; WebRTC (which can
-  leak your real IP) blocked even while the microphone is in
-  use. Microphone/camera ask first, per account.
+  connects. Geolocation blocked by default. Dictation and voice
+  call work with the VPN on (unreleased): call media is TCP-only
+  and UDP is blocked so it cannot leak around the route over
+  UDP, with echo cancellation kept on; a full-block toggle lives
+  in Privacy. On Windows the TCP media follows the route policy;
+  on macOS/Linux/Android it may exit direct or via the tunnel
+  depending on the route, and the media server sees that IP
+  (DWYOR). Honest limit: an embedded frame on macOS/Linux that
+  does not receive the isolation script keeps native WebRTC, so
+  TCP-only/full-block is not a hard guarantee inside such
+  frames. Microphone/camera ask first, per account.
 - **Other routes (optional)** — manual SOCKS5/HTTP proxy, a
   VLESS/VMess link, or an SSH tunnel to your own VPS, under
   **Other route options** with the same protection. Or
@@ -138,8 +152,8 @@ proof). Installing over an older version keeps your accounts.
   yet and the split-tunneling workaround.
 - [Room & broadcast on your own Supabase](docs/roomchat-supabase.md)
   — free project, schema install, connect, CLI use.
-- [Auto-approve rules](docs/auto-approve.md) — trusted-only
-  bounds and honest limits.
+- [Auto-approve rules](docs/auto-approve.md) — approve-ALL
+  default, opt-out, and honest limits.
 - [Relay on your own VPS](docs/relay-vps.md) — one command on a
   server you rent installs a relay and prints a config to
   import; no VPN subscription needed.

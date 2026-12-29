@@ -47,7 +47,7 @@ interface Account {
    *  until seen. Never estimated. */
   weeklyUsedPct?: number | null;
   additionalMillions?: number | null;
-  /** Auto-approve settings for this account (off by default). */
+  /** Auto-approve settings (on, approve ALL, by default). */
   autoApprove?: AutoApproveConfig;
   /** Folder grouping this account, or null/undefined ungrouped. */
   folderId?: string | null;
@@ -55,6 +55,7 @@ interface Account {
 
 interface AutoApproveConfig {
   enabled: boolean;
+  approveAll?: boolean;
   smart?: boolean;
   warned: boolean;
   trustedSites: string[];
@@ -117,7 +118,7 @@ interface IsolationSettings {
   languageMode: string;
   customLanguage: string;
   geolocation: string;
-  blockWebrtc: boolean;
+  blockVoiceCall: boolean;
 }
 
 interface EffectiveIsolation {
@@ -126,7 +127,7 @@ interface EffectiveIsolation {
   geolocation: string;
   latitude: number | null;
   longitude: number | null;
-  blockWebrtc: boolean;
+  blockVoiceCall: boolean;
   microphone: string;
   camera: string;
   source: string;
@@ -209,11 +210,11 @@ interface Snapshot {
   activity?: unknown;
   activityLog?: unknown;
   activity_log?: unknown;
-  /** Auto-approve cards waiting for a trust decision. */
   folders?: AccountFolder[];
   projects?: Project[];
   /** In-flight new-side-chat capture (backend poll task), if any. */
   newChatTracking?: NewChatTracking | null;
+  /** Auto-approve cards waiting in the decision inbox. */
   pendingAutoApprove?: PendingAutoApproveCard[];
   /** Auto-approve click log, oldest first. */
   autoApproveLog?: AutoApproveLogEntry[];
@@ -507,20 +508,29 @@ function decisionAccounts(snap: Snapshot): Array<{ account: Account; info: Agent
 }
 
 // ------------------------------------------------- auto-approve
-// Per-account, off by default. The backend decides trust and
-// clicks; the shell only shows pending cards, trust lists, and
-// the click log. Checkout/payment cards are never auto-clicked.
+// Per-account, ON by default in approve-ALL mode (DWYOR): every
+// recognised card clicks, including payment/checkout, delete,
+// and Always allow. The backend decides and clicks; the shell
+// shows the on/off state, the opt-out, pending leftovers, and
+// the click log. No trust list is needed in ALL mode.
 
 function autoApproveOf(account: Account): AutoApproveConfig {
-  return (
-    account.autoApprove ?? {
-      enabled: false,
+  if (!account.autoApprove) {
+    return {
+      enabled: true,
+      approveAll: true,
       warned: false,
       trustedSites: [],
       trustedCategories: [],
       trustedChats: [],
-    }
-  );
+    };
+  }
+  // Old snapshots without the field are ALL mode, like the
+  // backend's serde default.
+  return {
+    ...account.autoApprove,
+    approveAll: account.autoApprove.approveAll ?? true,
+  };
 }
 
 function categoryLabel(category: string | null | undefined): string {
@@ -1713,8 +1723,8 @@ function render(snap: Snapshot, force = false) {
   setSelect("iso-lang-mode", iso.languageMode);
   setSelect("iso-lang-custom", iso.customLanguage);
   setSelect("iso-geo", iso.geolocation);
-  const webrtc = $<HTMLInputElement>("iso-webrtc");
-  if (force || document.activeElement !== webrtc) webrtc.checked = iso.blockWebrtc;
+  const voiceBlock = $<HTMLInputElement>("iso-voice-block");
+  if (force || document.activeElement !== voiceBlock) voiceBlock.checked = iso.blockVoiceCall;
   $("iso-tz-custom").classList.toggle("hidden", iso.timezoneMode !== "custom");
   $("iso-lang-custom").classList.toggle("hidden", iso.languageMode !== "custom");
   const effTz = eff.timezone ?? t("systemTimezone");
@@ -1724,7 +1734,7 @@ function render(snap: Snapshot, force = false) {
     tz: effTz,
     lang: effLang,
     geo: eff.geolocation,
-    webrtc: eff.blockWebrtc ? t("webrtcBlockedSuffix") : "",
+    webrtc: eff.blockVoiceCall ? t("voiceCallBlockedSuffix") : t("voiceTcpSuffix"),
     source: eff.source,
   });
   renderMediaPermissions(snap);
@@ -1978,7 +1988,7 @@ function showDiagnostics() {
     `Profiles needing re-import: ${snap?.profiles.filter((p) => p.needsReimport).length ?? 0}`,
     `Manual password needs re-entry: ${snap?.manualPasswordNeedsReentry ? "yes" : "no"}`,
     `Shell viewport: ${window.innerWidth}x${window.innerHeight} @${window.devicePixelRatio}x`,
-    `Isolation: tz=${snap?.effectiveIsolation.timezone ?? "system"} lang=${snap?.effectiveIsolation.language ?? "system"} geo=${snap?.effectiveIsolation.geolocation ?? "?"} webrtcBlocked=${snap?.effectiveIsolation.blockWebrtc ?? "?"} (${snap?.effectiveIsolation.source ?? "?"})`,
+    `Isolation: tz=${snap?.effectiveIsolation.timezone ?? "system"} lang=${snap?.effectiveIsolation.language ?? "system"} geo=${snap?.effectiveIsolation.geolocation ?? "?"} voiceCallBlocked=${snap?.effectiveIsolation.blockVoiceCall ?? "?"} (${snap?.effectiveIsolation.source ?? "?"})`,
     `Zoom: ${snap ? Math.round(snap.zoom * 100) : "?"}%`,
     `Public IP shown: ${snap?.publicIp ?? "unknown"}`,
     // Diagnostics claim "safe to share": gated text only, never
@@ -4510,9 +4520,10 @@ function renderInbox() {
   );
   const list = $("inbox-list");
   list.innerHTML = "";
-  // Auto-approve cards that were not clicked: unknown trust or a
-  // money card. Trust buttons save one entry and matching cards
-  // proceed from then on; money cards get no trust buttons.
+  // Auto-approve cards that were not clicked: auto-approve off
+  // for that account, a gate closed, unrecognised, or a legacy
+  // pending card. In approve-ALL mode recognised cards click
+  // themselves and never land here.
   for (const card of pending) {
     const account = snap.accounts.find((a) => a.id === card.accountId);
     if (!account) continue;
@@ -4645,25 +4656,6 @@ function closeAccountSheet() {
   sheetReturnFocus = null;
 }
 
-function trustGroupHtml(
-  kind: string,
-  label: string,
-  values: string[],
-): string {
-  const rows = values.length
-    ? values
-        .map((value) => {
-          const shown = kind === "category" ? categoryLabel(value) : value;
-          return `<div class="sheet-row trust-row">
-            <span class="sheet-row-value trust-value">${escapeHtml(shown)}</span>
-            <button type="button" class="trust-remove" data-untrust-kind="${escapeHtml(kind)}" data-untrust-value="${escapeHtml(value)}" aria-label="${escapeHtml(t("trustRemove", { value: shown }))}" title="${escapeHtml(t("trustRemove", { value: shown }))}">×</button>
-          </div>`;
-        })
-        .join("")
-    : `<div class="sheet-row"><span class="sheet-row-value">${escapeHtml(t("trustEmpty"))}</span></div>`;
-  return `<div class="sheet-row trust-head"><span class="sheet-row-label">${escapeHtml(label)}</span></div>${rows}`;
-}
-
 function approveLogHtml(entries: AutoApproveLogEntry[]): string {
   if (!entries.length) {
     return `<p class="note sheet-approve-note">${escapeHtml(t("autoApproveLogEmpty"))}</p>`;
@@ -4680,11 +4672,15 @@ function approveLogHtml(entries: AutoApproveLogEntry[]): string {
         minute: "2-digit",
       });
       const matched =
-        entry.matchedBy === "site"
-          ? t("matchedSite", { value: entry.site })
-          : entry.matchedBy === "category"
-            ? t("matchedCategory", { value: categoryLabel(entry.category) })
-            : t("matchedChat");
+        entry.matchedBy === "all"
+          ? t("matchedAll")
+          : entry.matchedBy === "smart"
+            ? t("matchedSmart")
+            : entry.matchedBy === "site"
+              ? t("matchedSite", { value: entry.site })
+              : entry.matchedBy === "category"
+                ? t("matchedCategory", { value: categoryLabel(entry.category) })
+                : t("matchedChat");
       const line = t("autoApproveLogLine", {
         time,
         matched,
@@ -4714,8 +4710,7 @@ function renderAccountSheet() {
     account.folderId ?? "", foldersOf(snap).map((f) => [f.id, f.name]),
     account.sessionStatus, account.lastActiveAt, account.email,
     pinned, info?.kind ?? "",
-    approve.enabled, approve.warned, approve.smart,
-    approve.trustedSites, approve.trustedCategories, approve.trustedChats,
+    approve.enabled, approve.warned, approve.approveAll,
     approveLog.length,
     approveLog.length ? approveLog[approveLog.length - 1].ts : 0,
   ]);
@@ -4759,13 +4754,9 @@ function renderAccountSheet() {
       ${actionRow("move-folder", t("moveToFolder"))}
     </div>
     <div class="sheet-group">
-      ${detailRow(t("autoApprove"), approve.enabled ? t("autoApproveOn") : t("autoApproveOff"))}
-      <p class="note sheet-approve-note">${escapeHtml(t("autoApproveNote"))}</p>
-      ${actionRow("auto-approve", approve.enabled ? t("autoApproveTurnOff") : t("autoApproveTurnOn"), approve.enabled ? "" : "sheet-action-primary")}
-      ${approve.enabled ? `<p class="note sheet-approve-note">${escapeHtml(t("autoApproveSmartNote"))}</p>${actionRow("auto-approve-smart", approve.smart ? t("autoApproveSmartOff") : t("autoApproveSmartOn"))}` : ""}
-      ${trustGroupHtml("site", t("trustedSites"), approve.trustedSites)}
-      ${trustGroupHtml("category", t("trustedCategories"), approve.trustedCategories)}
-      ${trustGroupHtml("chat", t("trustedChats"), approve.trustedChats)}
+      ${detailRow(t("autoApprove"), !approve.enabled ? t("autoApproveOff") : approve.approveAll === false ? t("autoApproveOnLegacy") : t("autoApproveOn"))}
+      <p class="note sheet-approve-note">${escapeHtml(t(approve.enabled && approve.approveAll === false ? "autoApproveNoteLegacy" : "autoApproveNote"))}</p>
+      ${actionRow("auto-approve", approve.enabled ? t("autoApproveTurnOff") : t("autoApproveTurnOn"), "sheet-action-primary")}
     </div>
     <div class="sheet-group">
       ${detailRow(t("autoApproveLog"), String(approveLog.length))}
@@ -4802,32 +4793,6 @@ function renderAccountSheet() {
     const target = fresh();
     void setAutoApprove(target, !autoApproveOf(target).enabled);
   });
-  on("auto-approve-smart", () => {
-    const target = fresh();
-    const cfg = autoApproveOf(target);
-    if (!cfg.smart) {
-      closeAccountSheet();
-      showModal({
-        title: t("autoApproveSmartTitle", { name: target.name }),
-        bodyHtml: t("autoApproveSmartBody").split("\n\n")
-          .map((para) => `<p>${escapeHtml(para)}</p>`).join(""),
-        okLabel: t("autoApproveSmartConfirm"),
-        cancelLabel: t("cancel"),
-        onOk: async () => {
-          await invoke("set_auto_approve", {
-            accountId: target.id, enabled: true,
-            acknowledgeWarning: false, smart: true,
-          });
-          toast(t("autoApproveSmartEnabled", { name: target.name }));
-        },
-      });
-      return;
-    }
-    void invoke("set_auto_approve", {
-      accountId: target.id, enabled: true,
-      acknowledgeWarning: false, smart: false,
-    }).then(() => toast(t("autoApproveSmartDisabled", { name: target.name })));
-  });
   on("auto-approve-log-clear", () => {
     closeAccountSheet();
     showModal({
@@ -4840,31 +4805,6 @@ function renderAccountSheet() {
       },
     });
   });
-  $("sheet-body")
-    .querySelectorAll<HTMLButtonElement>("[data-untrust-kind]")
-    .forEach((button) => {
-      button.addEventListener("click", () => {
-        const kind = button.dataset.untrustKind ?? "";
-        const value = button.dataset.untrustValue ?? "";
-        button.disabled = true;
-        void (async () => {
-          try {
-            await invoke("untrust_auto_approve", {
-              accountId: account.id, kind, value,
-            });
-            toastUndo(t("trustRemoved", { value }), async () => {
-              await invoke("trust_auto_approve", {
-                accountId: account.id, kind, value,
-              });
-              toast(t("undone"));
-            });
-          } catch (error) {
-            button.disabled = false;
-            fail(error);
-          }
-        })();
-      });
-    });
   on("email", () => {
     const target = fresh();
     closeAccountSheet();
@@ -5395,7 +5335,7 @@ function wireEvents() {
       languageMode: $<HTMLSelectElement>("iso-lang-mode").value,
       customLanguage: langCustom.value,
       geolocation: $<HTMLSelectElement>("iso-geo").value,
-      blockWebrtc: $<HTMLInputElement>("iso-webrtc").checked,
+      blockVoiceCall: $<HTMLInputElement>("iso-voice-block").checked,
     };
     // Show/hide custom pickers immediately, before the round-trip.
     tzCustom.classList.toggle("hidden", settings.timezoneMode !== "custom");
@@ -5410,7 +5350,7 @@ function wireEvents() {
       if (snapshot) render(snapshot, true);
     }
   });
-  for (const id of ["iso-tz-mode", "iso-tz-custom", "iso-lang-mode", "iso-lang-custom", "iso-geo", "iso-webrtc"]) {
+  for (const id of ["iso-tz-mode", "iso-tz-custom", "iso-lang-mode", "iso-lang-custom", "iso-geo", "iso-voice-block"]) {
     $(id).addEventListener("change", applyIsolation);
   }
 
@@ -5956,6 +5896,13 @@ const TOUR_STEPS: TourStep[] = [
   { target: ".accounts", titleKey: "tourAccountsTitle", bodyKey: "tourAccountsBody", panel: "accounts" },
   { target: "#no-vpn-row", titleKey: "tourNoVpnTitle", bodyKey: "tourNoVpnBody", panel: "accounts" },
   {
+    target: "#decision-bell",
+    fallbackTarget: ".accounts",
+    titleKey: "tourApproveAllTitle",
+    bodyKey: "tourApproveAllBody",
+    panel: "accounts",
+  },
+  {
     target: ".account-usage",
     fallbackTarget: "#add-account",
     titleKey: "tourUsageTitle",
@@ -6010,6 +5957,14 @@ const TOUR_STEPS: TourStep[] = [
     panel: "privacy",
   },
   {
+    target: "#iso-voice-block",
+    fallbackTarget: "#privacy-box",
+    titleKey: "tourVoiceTitle",
+    bodyKey: "tourVoiceBody",
+    openDetails: "privacy-box",
+    panel: "privacy",
+  },
+  {
     target: "#app-box",
     titleKey: "tourAppTitle",
     bodyKey: "tourAppBody",
@@ -6032,11 +5987,19 @@ const WHATS_NEW_STEPS: TourStep[] = [
   { target: ".accounts", titleKey: "whatsNewHubTitle", bodyKey: "whatsNewHubBody", panel: "accounts" },
   { target: "#no-vpn-row", titleKey: "whatsNewNoVpnTitle", bodyKey: "whatsNewNoVpnBody", panel: "accounts" },
   { target: "#decision-bell", titleKey: "whatsNewInboxTitle", bodyKey: "whatsNewInboxBody", panel: "accounts" },
-  { target: "#decision-bell", titleKey: "whatsNewSmartTitle", bodyKey: "whatsNewSmartBody", panel: "accounts" },
+  { target: "#decision-bell", titleKey: "whatsNewApproveAllTitle", bodyKey: "whatsNewApproveAllBody", panel: "accounts" },
   {
     target: "#privacy-box",
     titleKey: "whatsNewPrivacyTitle",
     bodyKey: "whatsNewPrivacyBody",
+    openDetails: "privacy-box",
+    panel: "privacy",
+  },
+  {
+    target: "#iso-voice-block",
+    fallbackTarget: "#privacy-box",
+    titleKey: "whatsNewVoiceTitle",
+    bodyKey: "whatsNewVoiceBody",
     openDetails: "privacy-box",
     panel: "privacy",
   },

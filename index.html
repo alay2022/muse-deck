@@ -250,13 +250,14 @@
           <option value="fake" data-i18n="geoFake">Fake — VPN city</option>
           <option value="system" data-i18n="geoSystem">System — real location</option>
         </select>
-        <label class="check-row" for="iso-webrtc">
-          <input id="iso-webrtc" type="checkbox" checked>
-          <span data-i18n="blockWebrtc">Block WebRTC (stops IP leaks around the route)</span>
+        <label class="check-row" for="iso-voice-block">
+          <input id="iso-voice-block" type="checkbox">
+          <span data-i18n="blockVoiceCall">Block voice call completely (dictation still works)</span>
         </label>
+        <p class="note" data-i18n="voiceCallNote">Dictation and voice call are on: call media is TCP-only and UDP is blocked, so it cannot leak around the route over UDP. On Windows the TCP media follows the route policy; on macOS/Linux it may go direct, so the media server can see your real IP — DWYOR. Tick the full block above to stop calls entirely. A call drops when the route changes, the app locks, or the account sleeps.</p>
         <p class="note" id="iso-effective"></p>
         <label class="field-label" data-i18n="micCamera">Microphone &amp; camera</label>
-        <p class="note" data-i18n="micCameraNote">Pages ask first: you choose Allow once, Always allow for the account, or Block. WebRTC stays blocked either way, so voice input cannot leak your IP around the route.</p>
+        <p class="note" data-i18n="micCameraNote">Pages ask first: you choose Allow once, Always allow for the account, or Block. Dictation and voice call both use the microphone; call media is TCP-only with UDP blocked (see above).</p>
         <div id="media-permissions"></div>
         <p class="note" data-i18n="accountTimezoneNote">Note: each Muse account also has its own timezone stored on Muse's servers. Change that in the account's Muse settings too — this app cannot change it for you.</p>
       </details>
@@ -694,7 +695,7 @@
       <span class="sheet-head-spacer" aria-hidden="true"></span>
     </header>
     <div class="sheet-body">
-      <p class="note sheet-note" data-i18n="decisionInboxNote">Cards Muse Deck did not auto-approve wait here. Trust a site, action type, or chat and matching cards are clicked for you next time; checkout/payment cards are never auto-clicked.</p>
+      <p class="note sheet-note" data-i18n="decisionInboxNote">With approve ALL on, recognised cards click themselves and never wait here. Cards only wait here when auto-approve is off for that account, a gate is closed (locked, sleeping, route blocked), or the card was not recognised — open the account and decide there.</p>
       <div id="inbox-list" class="inbox-list"></div>
       <p id="inbox-empty" class="note hidden" data-i18n="decisionInboxEmpty">Nothing needs your decision right now.</p>
     </div>

@@ -20468,17 +20468,19 @@ class MainActivity : AppCompatActivity() {
         val params = card.container.layoutParams
             as FrameLayout.LayoutParams
         params.width = layout.cardWidth
+        card.container.layoutDirection = View.LAYOUT_DIRECTION_LTR
         params.gravity = when (layout.placement) {
             TourCardPlacement.TOP ->
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL
             TourCardPlacement.BOTTOM ->
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            // LEFT/RIGHT absolut (bukan START/END): sisi
-            // berlawanan target tidak boleh berbalik di RTL.
+            // Sisi fisik berlawanan target tidak boleh berbalik
+            // di RTL: container dipaksa LTR di bawah, jadi
+            // START=LEFT dan END=RIGHT secara fisik.
             TourCardPlacement.LEFT ->
-                Gravity.LEFT or Gravity.CENTER_VERTICAL
+                Gravity.START or Gravity.CENTER_VERTICAL
             TourCardPlacement.RIGHT ->
-                Gravity.RIGHT or Gravity.CENTER_VERTICAL
+                Gravity.END or Gravity.CENTER_VERTICAL
         }
         card.container.layoutParams = params
     }

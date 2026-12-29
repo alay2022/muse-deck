@@ -2270,9 +2270,14 @@ class MainActivity : AppCompatActivity() {
         for ((accountId, web) in liveWebViews) {
             val account = accounts.firstOrNull { it.id == accountId }
             (web.parent as? ViewGroup)?.removeView(web)
-            owner.isolationHandlers[web]?.remove()
-            owner.downloadNameHandlers[web]?.remove()
-            owner.autoApproveHandlers[web]?.remove()
+            if (WebViewFeature.isFeatureSupported(
+                    WebViewFeature.DOCUMENT_START_SCRIPT
+                )
+            ) {
+                owner.isolationHandlers[web]?.remove()
+                owner.downloadNameHandlers[web]?.remove()
+                owner.autoApproveHandlers[web]?.remove()
+            }
             if (account == null || account.sleeping) {
                 web.destroy()
                 continue

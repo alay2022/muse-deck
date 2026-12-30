@@ -524,7 +524,9 @@ pub fn init_script() -> &'static str {
       : raw.replace(',', '.');
     var u = (unit || '').toLowerCase();
     var mult = (u === 'b' || u === 'miliar') ? 1000
+      : u === '亿' ? 100
       : (u === 'm' || u === 'juta') ? 1
+      : u === '万' ? 0.01
       : (u === 'k' || u === 'ribu') ? 0.001 : 0.000001;
     // Floor, never round: the row must not claim more bonus
     // than the screen showed (999.6M is not 1B).
@@ -553,17 +555,17 @@ pub fn init_script() -> &'static str {
     // The real screen always pairs its sections with a reset
     // or never-expires line; require that shape.
     var screenShape =
-      /(weekly limit resets|never expires|batas mingguan|tidak pernah kedaluwarsa)/i
+      /(weekly limit resets|never expires|batas mingguan|tidak pernah kedaluwarsa|周限额重置|从不过期)/i
         .test(text) ||
-      (/(weekly|mingguan)/i.test(text) &&
-        /(additional tokens|token tambahan|referral bonus|bonus referral)/i
+      (/(weekly|mingguan|周限额)/i.test(text) &&
+        /(additional tokens|token tambahan|referral bonus|bonus referral|额外的使用额度)/i
           .test(text) &&
-        /(resets|diatur ulang|expires|kedaluwarsa)/i.test(text));
+        /(resets|diatur ulang|expires|kedaluwarsa|重置|过期)/i.test(text));
     if (!screenShape) return [null, null, false, false];
     var weekly = null, additional = null;
     var addLabel = text.search(
-      /(additional tokens|token tambahan|referral(?: bonus)?|bonus (?:tokens|token|referral))/i);
-    var weekAt = text.search(/(weekly|mingguan)/i);
+      /(additional tokens|token tambahan|referral(?: bonus)?|bonus (?:tokens|token|referral)|额外的使用额度)/i);
+    var weekAt = text.search(/(weekly|mingguan|周限额)/i);
     if (weekAt >= 0) {
       var wEnd = addLabel > weekAt ? addLabel : text.length;
       // Percent may sit just before the label ("3% used ·
@@ -573,7 +575,7 @@ pub fn init_script() -> &'static str {
       var used = slice.match(
         /(\d{1,3}(?:[.,]\d+)?)\s*%\s*(used|terpakai|digunakan)/i) ||
         slice.match(
-          /(?:used|terpakai|menggunakan)[\s\S]{0,30}?(\d{1,3}(?:[.,]\d+)?)\s*%/i);
+          /(?:used|terpakai|menggunakan|已使用)[\s\S]{0,30}?(\d{1,3}(?:[.,]\d+)?)\s*%/i);
       var left = slice.match(
         /(\d{1,3}(?:[.,]\d+)?)\s*%\s*(left|remaining|tersisa|sisa)/i) ||
         slice.match(
@@ -597,10 +599,12 @@ pub fn init_script() -> &'static str {
         aSlice.match(
           /([\d][\d.,]*)\s*(?:tokens?|token)\s*(left|remaining|tersisa)/i) ||
         aSlice.match(
-          /(?:sisa|tersisa|left|remaining)[\s\S]{0,20}?([\d][\d.,]*)\s*(miliar|juta|ribu|[BMK])?\s*(?:tokens?|token)/i);
+          /(?:sisa|tersisa|left|remaining)[\s\S]{0,20}?([\d][\d.,]*)\s*(miliar|juta|ribu|[BMK])?\s*(?:tokens?|token)/i) ||
+        aSlice.match(
+          /剩余\s*([\d][\d.,]*)\s*(亿|万)?\s*个?词元/);
       if (am && !/^\d{1,3}%/.test(aSlice.slice(am.index))) {
         additional = parseAmount(am[1],
-          /^(miliar|juta|ribu|[BMK])$/i.test(am[2] || '') ? am[2] : '');
+          /^(miliar|juta|ribu|[BMK]|亿|万)$/i.test(am[2] || '') ? am[2] : '');
       }
     }
     if (additional === null) {

@@ -2228,7 +2228,13 @@ async function switchToAccount(account: Account) {
   const wasActive = snapshot?.activeAccountId === account.id && !account.sleeping;
   try {
     await invoke("switch_account", { accountId: account.id });
-    if (!wasActive) logActivity("activitySwitched", { name: account.name });
+    if (wasActive) {
+      // Clicking the current account returns to the chat page
+      // (e.g. out of the leak-test page).
+      await invoke("nav_action", { action: "home" });
+    } else {
+      logActivity("activitySwitched", { name: account.name });
+    }
   } catch (error) {
     fail(error);
   }
@@ -4708,40 +4714,6 @@ function closeAccountSheet() {
   sheetReturnFocus = null;
 }
 
-function approveLogHtml(entries: AutoApproveLogEntry[]): string {
-  if (!entries.length) {
-    return `<p class="note sheet-approve-note">${escapeHtml(t("autoApproveLogEmpty"))}</p>`;
-  }
-  // Newest first, latest 20 in the sheet; the stored log is capped.
-  return [...entries]
-    .reverse()
-    .slice(0, 20)
-    .map((entry) => {
-      const time = new Date(entry.ts * 1000).toLocaleString(undefined, {
-        day: "numeric",
-        month: "short",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-      const matched =
-        entry.matchedBy === "all"
-          ? t("matchedAll")
-          : entry.matchedBy === "smart"
-            ? t("matchedSmart")
-            : entry.matchedBy === "site"
-              ? t("matchedSite", { value: entry.site })
-              : entry.matchedBy === "category"
-                ? t("matchedCategory", { value: categoryLabel(entry.category) })
-                : t("matchedChat");
-      const line = t("autoApproveLogLine", {
-        time,
-        matched,
-        summary: entry.summary,
-      });
-      return `<p class="sheet-log-line">${escapeHtml(line)}</p>`;
-    })
-    .join("");
-}
 
 function renderAccountSheet() {
   const snap = snapshot;
@@ -4797,23 +4769,11 @@ function renderAccountSheet() {
       ${detailRow(t("lastActiveLabel"), lastActive)}
       ${detailRow(t("accountEmail"), account.email ?? "—")}
       ${detailRow(t("pinnedLabel"), pinned ? t("filterPinned") : "—")}
-      ${detailRow(t("folderLabel"), folderNameOf(snap, account) ?? t("noFolder"))}
     </div>
     <div class="sheet-group">
       ${actionRow("open", t("openAccount"), "sheet-action-primary")}
       ${actionRow("pin", pinned ? t("unpinAccount") : t("pinAccount"))}
       ${actionRow("sleep", account.sleeping ? t("wakeAccount") : t("sleepAccount"))}
-      ${actionRow("move-folder", t("moveToFolder"))}
-    </div>
-    <div class="sheet-group">
-      ${detailRow(t("autoApprove"), !approve.enabled ? t("autoApproveOff") : approve.approveAll === false ? t("autoApproveOnLegacy") : t("autoApproveOn"))}
-      <p class="note sheet-approve-note">${escapeHtml(t(approve.enabled && approve.approveAll === false ? "autoApproveNoteLegacy" : "autoApproveNote"))}</p>
-      ${actionRow("auto-approve", approve.enabled ? t("autoApproveTurnOff") : t("autoApproveTurnOn"), "sheet-action-primary")}
-    </div>
-    <div class="sheet-group">
-      ${detailRow(t("autoApproveLog"), String(approveLog.length))}
-      ${approveLogHtml(approveLog)}
-      ${approveLog.length ? actionRow("auto-approve-log-clear", t("autoApproveLogClear")) : ""}
     </div>
     <div class="sheet-group">
       ${actionRow("email", t("accountEmail"))}

@@ -6740,10 +6740,7 @@ function showAnnouncementBoard(): boolean {
 /** Force the board on this launch: poll until the lock screen /
  *  modal / tour clears instead of ever stacking over them. */
 function scheduleAnnouncementBoard() {
-  const tryShow = () => {
-    if (!showAnnouncementBoard()) window.setTimeout(tryShow, 700);
-  };
-  window.setTimeout(tryShow, 500);
+  // Announcement board disabled in this fork: never auto-show.
 }
 
 function hideAnnouncementBoard() {

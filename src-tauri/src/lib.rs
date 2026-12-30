@@ -1941,22 +1941,21 @@ fn handle_download_event(
                 // Dialog on its own thread: the download callback
                 // can run on the UI thread, and a dialog dispatched
                 // to that same thread would deadlock (froze the app).
-                let dialog_app = app.clone();
                 let dialog_dir = dir.clone();
                 let dialog_name = destination
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("download")
                     .to_string();
+                // rfd directly, not the Tauri dialog plugin: the
+                // plugin dispatches to the main thread, which is
+                // blocked in this callback — deadlock, no window.
                 let picked = std::thread::spawn(move || {
-                    dialog_app
-                        .dialog()
-                        .file()
+                    rfd::FileDialog::new()
                         .set_title("Save file")
                         .set_directory(&dialog_dir)
                         .set_file_name(&dialog_name)
-                        .blocking_save_file()
-                        .and_then(|f| f.into_path().ok())
+                        .save_file()
                 })
                 .join()
                 .ok()

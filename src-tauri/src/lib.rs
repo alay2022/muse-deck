@@ -1305,6 +1305,7 @@ fn snapshot(app: &AppHandle) -> Snapshot {
     let direct_ip = state.direct_ip.lock().unwrap().clone();
     let message = state.message.lock().unwrap().clone();
     let locked = *state.locked.lock().unwrap();
+    let workbench_active = *state.workbench_active.lock().unwrap();
     let radar = state.agent_radar.lock().unwrap();
     let pending_auto_approve = state.auto_approve_pending.lock().unwrap().clone();
     let now = now_secs();
@@ -1344,7 +1345,7 @@ fn snapshot(app: &AppHandle) -> Snapshot {
             })
             .collect(),
         active_account_id: store.state.active_account_id.clone(),
-        workbench_active: *state.workbench_active.lock().unwrap(),
+        workbench_active,
         profiles: store
             .state
             .profiles

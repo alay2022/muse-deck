@@ -115,8 +115,8 @@ fun whatsNewTourTarget(step: Int): TourTarget = when (
     step.coerceIn(0, WHATS_NEW_STEP_COUNT - 1)
 ) {
     0 -> TourTarget.CHAT_ROUTE
-    // Mode tanpa VPN/proxy: baris ringkas di Chat, di bawah
-    // chip rute (kartu kembarnya ada di Akun).
+    // Mode tanpa VPN/proxy: indikator rute di header Chat
+    // (dialognya memuat switch; kembarnya ada di Privasi).
     1 -> TourTarget.CHAT_NO_VPN
     2 -> TourTarget.PROJECTS
     3 -> TourTarget.DECISION_CHIPS
@@ -331,10 +331,11 @@ fun tourTopicStepIndices(topic: TourTopic): List<Int> = when (topic) {
 }
 
 /** Versi tour "Yang baru" Android saat ini.
- *  Naik ke 0.5.4: langkah ekspor/impor file sesi baru —
- *  pengguna lama (termasuk yang sudah melihat 0.5.3)
+ *  Naik ke 0.5.5: unduhan satu ketuk + chat layar penuh +
+ *  lebih ringan di HP kelas bawah (langkah pertama) —
+ *  pengguna lama (termasuk yang sudah melihat 0.5.4)
  *  melihatnya sekali lagi. */
-const val WHATS_NEW_VERSION = "0.5.4"
+const val WHATS_NEW_VERSION = "0.5.5"
 
 /**
  * Tour "Yang baru" sekali tampil untuk pengguna lama hasil

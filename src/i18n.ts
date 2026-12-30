@@ -1545,7 +1545,7 @@ const STRINGS: Record<string, { en: string; id: string; zh: string }> = {
     en: "That is it — same app, fewer surprises. The full list is in the changelog on GitHub.",
     id: "Itu saja — aplikasi yang sama, lebih sedikit kejutan. Daftar lengkapnya ada di changelog di GitHub.", zh: "就这些——同一个应用，少些意外。完整列表在 GitHub 的更新日志里。"
   },
-  // Announcement board (v0.5.4) — shown on every launch, closing
+  // Announcement board (v0.5.5) — shown on every launch, closing
   // only hides it for the session (see announcement.ts). The
   // Android twin copy lives in AnnouncementBoard.kt; keep in sync.
   announcementOpen: { en: "What's new in v0.5.4", id: "Yang baru di v0.5.4", zh: "v0.5.4 的新功能" },

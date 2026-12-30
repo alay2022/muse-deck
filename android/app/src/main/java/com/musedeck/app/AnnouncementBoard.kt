@@ -1,7 +1,7 @@
 package com.musedeck.app
 
 /**
- * Papan pengumuman v0.5.4 (announcement board).
+ * Papan pengumuman v0.5.5 (announcement board).
  *
  * Sengaja TIDAK digerbangi penanda "sudah dilihat" tersimpan
  * (beda dengan tour "Yang baru" di UiLanguage.kt): papan tampil
@@ -14,7 +14,7 @@ package com.musedeck.app
  * desktop: src/announcement.ts + copy di src/i18n.ts — id dan
  * isi jaga tetap sinkron (tests/announcement-board.test.mjs).
  */
-const val ANNOUNCEMENT_VERSION = "0.5.4"
+const val ANNOUNCEMENT_VERSION = "0.5.5"
 
 /** Tautan gabung komunitas, dibuka di browser sistem. */
 const val ANNOUNCEMENT_JOIN_URL = "https://lynk.id/morphosis"
@@ -36,6 +36,34 @@ data class AnnouncementSection(
 
 val ANNOUNCEMENT_SECTIONS: List<AnnouncementSection> = listOf(
     AnnouncementSection(
+        id = "v055",
+        titleId = "Baru & diperbaiki di v0.5.5",
+        titleEn = "New & fixed in v0.5.5",
+        items = listOf(
+            AnnouncementItem(
+                id = "downloads-one-tap",
+                titleId = "Unduhan Android: satu ketuk, tersimpan",
+                titleEn = "Android downloads: one tap, saved",
+                bodyId = "Di Android, mengetuk Download di menu media Muse atau di kartu file, menekan lama foto/video/file, atau menyimpan lampiran room sekarang langsung tersimpan ke Galeri/Unduhan (atau folder pilihanmu) — tanpa pemilih lokasi, tanpa dialog berlapis. Banner ringkas di atas menyebut nama file dan foldernya dengan Buka dan Bagikan langsung di sana, dan tidak menutupi kotak tulis. Menekan lama teks biasa tidak menyimpan apa-apa, tekan lama dua kali tidak menyimpan dua kali, dan script halaman tidak bisa memicu simpan sendiri. Desktop tetap memakai dialog simpan.",
+                bodyEn = "On Android, tapping Download in Muse's media menu or on a file card, long-pressing a photo/video/file, or saving a room attachment now saves straight to the Gallery/Downloads (or your custom folder) — no location picker, no layered dialog. A compact banner at the top names the file and folder with Open and Share right there, and never covers the composer. Long-pressing plain text saves nothing, a double long-press does not save twice, and a page script cannot trigger a save by itself. Desktop keeps its save dialog."
+            ),
+            AnnouncementItem(
+                id = "fullscreen-chrome",
+                titleId = "Android: chat layar penuh bersih, tuntas",
+                titleEn = "Android: clean full-screen chat, finished",
+                bodyId = "Chat Android menguasai layar: header satu baris ramping (menu, akun, indikator rute kecil, kembali/muat ulang, lonceng keputusan, menu ⋮) dan bar bawah 6 tab sembunyi saat kamu scroll atau mengetik. Munculkan lagi lewat tombol ☰ di header — ada di semua tab, tanpa apa pun melayang menutupi halaman atau kotak tulis — atau scroll ke atas atau tutup keyboard. Nama akun tetap terbaca di layar sempit dengan font besar. Akun, Project, Room, Privasi, dan Setelan ikut dirampingkan tanpa menghilangkan fungsi.",
+                bodyEn = "Android chat owns the screen: one slim header line (menu, account, small route indicator, back/reload, decision bell, ⋮ overflow) and the 6-tab bottom bar hides while you scroll or type. Bring it back with the ☰ button in the header — on every tab, with nothing floating over the page or the composer — or by scrolling up or closing the keyboard. The account name stays readable on a narrow screen at large font size. Accounts, Projects, Room, Privacy, and Settings are slimmed the same way without losing any function."
+            ),
+            AnnouncementItem(
+                id = "low-end-perf",
+                titleId = "Lebih ringan di Android kelas bawah",
+                titleEn = "Lighter on low-end Android",
+                bodyId = "Kerja berkala di halaman lebih murah di HP kelas bawah (kelas Galaxy A50, bahkan dengan satu akun): probe radar agen membaca teks murah dulu dan hanya memeriksa layout tombol yang cocok, scan penuh auto-approve dibatasi selagi balasan streaming (kartu persetujuan yang baru muncul tetap langsung menembus batas itu), dan pengamat geser nav tidak mencari service di tiap gerakan sentuh. Keep-alive tetap opt-in mati secara bawaan, dan menidurkan akun tetap menghancurkan WebView-nya untuk melepas RAM.",
+                bodyEn = "Periodic page work costs less on low-end phones (Galaxy A50 class, even with one account): the agent-radar probe reads cheap text first and only layout-checks matching buttons, auto-approve full scans are capped while a reply streams (a newly appearing approval card still bypasses the cap at once), and the nav swipe observer does no service lookup per touch move. Keep-alive stays opt-in off by default, and sleeping an account still destroys its WebView to release RAM."
+            )
+        )
+    ),
+    AnnouncementSection(
         id = "v054",
         titleId = "Baru & diperbaiki di v0.5.4",
         titleEn = "New & fixed in v0.5.4",
@@ -44,8 +72,8 @@ val ANNOUNCEMENT_SECTIONS: List<AnnouncementSection> = listOf(
                 id = "downloads-fixed",
                 titleId = "Unduhan beres: file apa pun, termasuk .zip",
                 titleEn = "Downloads fixed: any file, .zip included",
-                bodyId = "Menyimpan file buatan Muse sekarang beres untuk jenis file apa pun — termasuk .zip — dan menjaga nama serta ekstensi aslinya. Unduhan yang hanya ada di dalam halaman (unduhan blob) ditampung dulu oleh aplikasi lalu disimpan sungguhan, bukan hilang atau jadi file tanpa nama. Di Android, tekan lama foto atau video untuk menyimpannya, dan tombol ⬇ Unduhan di header membuka file yang sudah kamu unduh — tidak perlu lagi mengubek Setelan.",
-                bodyEn = "Saving a file Muse made now works for any file type — .zip included — and keeps its real name and extension. Downloads that only exist inside the page (blob downloads) are staged by the app and then saved for real, instead of vanishing or landing as a nameless file. On Android, long-press a photo or video to save it, and the ⬇ Downloads button in the header opens your downloaded files — no more digging through Settings."
+                bodyId = "Menyimpan file buatan Muse sekarang beres untuk jenis file apa pun — termasuk .zip — dan menjaga nama serta ekstensi aslinya. Unduhan yang hanya ada di dalam halaman (unduhan blob) ditampung dulu oleh aplikasi lalu disimpan sungguhan, bukan hilang atau jadi file tanpa nama. Di Android, tekan lama foto atau video untuk menyimpannya, dan menu ⋮ di header Chat membuka ⬇ Unduhan & folder — tidak perlu lagi mengubek Setelan.",
+                bodyEn = "Saving a file Muse made now works for any file type — .zip included — and keeps its real name and extension. Downloads that only exist inside the page (blob downloads) are staged by the app and then saved for real, instead of vanishing or landing as a nameless file. On Android, long-press a photo or video to save it, and the ⋮ menu in the Chat header opens ⬇ Downloads & folder — no more digging through Settings."
             ),
             AnnouncementItem(
                 id = "space-loads",
@@ -198,8 +226,8 @@ val ANNOUNCEMENT_SECTIONS: List<AnnouncementSection> = listOf(
                 id = "no-vpn",
                 titleId = "Saklar tanpa VPN/proxy, di depan",
                 titleEn = "No VPN/proxy toggle, up front",
-                bodyId = "Saklar Mode tanpa VPN/proxy ada di atas panel Akun (dan di tab Chat Android): Muse langsung terbuka lewat koneksi aslimu, sesudah peringatan bahwa IP aslimu jadi terlihat. Mematikannya memulihkan jalur VPN/proxy sebelumnya, diingat sesudah restart. Selama VPN diinginkan, fail-closed selalu nyala.",
-                bodyEn = "A No VPN/proxy switch sits at the top of the Accounts panel (and on Android's Chat tab): Muse opens right away on your real connection, after a warning that your real IP becomes visible. Turning it off restores your previous VPN/proxy route, remembered across restarts. While a VPN is wanted, fail-closed stays always on."
+                bodyId = "Saklar Mode tanpa VPN/proxy ada di atas panel Akun di desktop; di Android ada di tab Privasi dan di balik indikator rute di header Chat: Muse langsung terbuka lewat koneksi aslimu, sesudah peringatan bahwa IP aslimu jadi terlihat. Mematikannya memulihkan jalur VPN/proxy sebelumnya, diingat sesudah restart. Selama VPN diinginkan, fail-closed selalu nyala.",
+                bodyEn = "A No VPN/proxy switch sits at the top of the Accounts panel on desktop; on Android it lives in the Privacy tab and behind the route indicator in the Chat header: Muse opens right away on your real connection, after a warning that your real IP becomes visible. Turning it off restores your previous VPN/proxy route, remembered across restarts. While a VPN is wanted, fail-closed stays always on."
             ),
             AnnouncementItem(
                 id = "smart-approve",
@@ -236,6 +264,13 @@ val ANNOUNCEMENT_SECTIONS: List<AnnouncementSection> = listOf(
         titleId = "Android & panduan",
         titleEn = "Android & the tour",
         items = listOf(
+            AnnouncementItem(
+                id = "android-fullscreen",
+                titleId = "Android: chat layar penuh, bersih",
+                titleEn = "Android: clean full-screen chat",
+                bodyId = "Chat Android sekarang layar penuh dan bersih: header satu baris ramping dengan indikator rute kecil (● VPN hijau hanya bila IP terbukti berganti; ● IP asli / ● Diblokir tetap peringatan jelas — ketuk untuk detail + mode tanpa VPN/proxy), dan bar bawah 6 tab yang sembunyi sendiri saat kamu scroll atau mengetik. Munculkan lagi lewat tombol ☰ di header (ada di semua tab, tidak menutupi kotak tulis), atau scroll ke atas. Maju, beranda, unduhan, dan yang baru pindah ke menu ⋮. Akun, Project, Room, Privasi, dan Setelan ikut dirampingkan tanpa menghilangkan fungsi.",
+                bodyEn = "Android chat is now clean and full-screen: a slim one-line header with a small route indicator (green ● VPN only when the IP is proven changed; ● Real IP / ● Blocked stay clear warnings — tap for details + no VPN/proxy mode), and the 6-tab bottom bar hides itself while you scroll or type. Bring it back with the ☰ button in the header (on every tab, never covering the composer), or by scrolling up. Forward, home, downloads, and what's new moved into the ⋮ menu. Accounts, Projects, Room, Privacy, and Settings are slimmed the same way without losing any function."
+            ),
             AnnouncementItem(
                 id = "android-room-tab",
                 titleId = "Android: tab Room",

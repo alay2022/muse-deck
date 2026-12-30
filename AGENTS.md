@@ -284,6 +284,62 @@ updating must never be forced through onboarding.
   buttons fill the composer and never send. Keep desktop/Android
   presence, scenarios and setup text in sync
   (tests/roomchat-poller.test.mjs).
+- Android clean-fullscreen chrome (`ChromeNav.kt` decisions,
+  tests/android-fullscreen-chrome.test.mjs): Chat has ONE slim
+  header line; the route is a small indicator there (green
+  ● VPN only when the IP change is proven, ● Real IP / ● Blocked
+  stay clear warnings, tap = detail + no-VPN toggle, whose other
+  home is Privacy) — never a chip/toggle row over the chat or a
+  pinned card over the account list. The bottom nav auto-hides
+  on scroll in Chat/Room and while the keyboard is up, and
+  always has a visible way back (header ☰ on EVERY tab --
+  never a floating pill over the Chat/Room composer and no
+  floating reveal duplicating the header toggle -- scroll
+  up, keyboard close, incl. after a shell rebuild while the
+  keyboard hid it); the toggle applies on gesture release,
+  never mid-gesture, and pinch/multi-touch cancels tracking;
+  header fits 320dp at font 2.0 (DIP-glyph icon buttons,
+  36dp wide when narrow, capped route indicator, avatar
+  yields, account name effective size capped + 2-line wrap
+  so it stays readable); menu tabs
+  keep the nav, TalkBack touch
+  exploration and the tour never lose it, and entering a blocked
+  route brings it back. Secondary chat actions live in ⋮;
+  nothing may be removed to slim a header.
+- Low-end Android budget (Galaxy A50 class, 1 account must
+  stay light; tests/android-lowend-perf.test.mjs): periodic
+  page probes gate on cheap `textContent` first, never
+  whole-body `innerText`; `innerText`/computed-style confirm
+  only label candidates (radar whitespace/aria/hidden
+  normalization matches desktop radar.rs); auto-approve full scans cap at one per 3s
+  while streaming (both twins) BUT a changed marked-card
+  signature bypasses the cap at once -- a real approval card
+  is never delayed by it, and latency copy must state the
+  unmarked worst case honestly; touch observers do no
+  service lookup per MOVE; keep-alive opt-in off by default;
+  sleeping destroys the WebView. QA ledger `QA-BUGS.md` +
+  verify note `docs/verify.md` are read first in qa_fix_loop
+  charters; physical-device + canary gates there are not
+  waived by green CI/emulator.
+- Android downloads are one tap (tests/
+  android-download-one-tap.test.mjs): Muse's media ⋮ Download,
+  a file-card tap, a room attachment Unduh/Simpan, and a
+  long-press on media/file all save straight to Gallery/
+  Downloads (custom folder when set) — never a SAF location
+  picker or a layered Save/Share dialog on Android (desktop
+  keeps its save dialog). Success is the compact TOP saved
+  banner naming file + folder with Open/Share (never over
+  the composer/nav/keyboard; re-shown across a shell
+  rebuild while live); failure stays honest with retry;
+  fail-closed and unique-name rules unchanged. There is NO
+  page-callable save bridge and no arm window: the
+  long-press probe resolves only the finger target (media /
+  anchor / single-file button card — plain text in a
+  container saves nothing) and returns only through the
+  native evaluateJavascript callback bound to that
+  account's WebView, validated natively; same-file repeats
+  inside 4s dedupe with an announcement, never a silent
+  drop, never a menu.
 - Android home-screen shortcut per account (account menu):
   pinned shortcut carries only the account id; opening it goes
   through switchAccount (fail-closed route + sleeping handling

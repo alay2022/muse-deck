@@ -33,6 +33,8 @@ import android.util.Base64
 import android.provider.Settings
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewParent
@@ -406,11 +408,22 @@ class MainActivity : AppCompatActivity() {
     // generic dated name instead of its real one.
     private val pendingDownloadNames =
         java.util.concurrent.ConcurrentHashMap<String, String>()
-    // "Simpan & bagikan" (long-press) menempel pada download itu
-    // sendiri (parameter share), bukan bendera global: download lain
-    // yang selesai duluan tidak boleh ikut ter-share.
+    // Parameter share menempel pada download itu sendiri, bukan
+    // bendera global: download lain yang selesai duluan tidak
+    // boleh ikut ter-share.
     @Volatile private var lastProgressNotifyMs = 0L
-    @Volatile private var lastDownloadMenuMs = 0L
+    // Media-download dedupe: accountId+URL -> start time. A
+    // double long-press (or hit-test + probe both firing for
+    // one gesture) must not save the same file twice; a
+    // deliberate re-save after the window still works. There
+    // is deliberately NO page-callable save bridge and no
+    // global arm window a page script could steal: the
+    // long-press probe returns through the native
+    // evaluateJavascript callback of that account's WebView.
+    private val recentMediaDownloads =
+        java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val savingAttachments =
+        java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val downloadNameHandlers =
         mutableMapOf<WebView, ScriptHandler>()
     private var testNoHome = false
@@ -491,7 +504,23 @@ class MainActivity : AppCompatActivity() {
     private var projectsBadge: TextView? = null
     private var activeAvatar: TextView? = null
     private lateinit var activeAccountLabel: TextView
-    private var routeChip: TextView? = null
+    // Clean-fullscreen chrome: the chat header is ONE slim line
+    // and the route is a small indicator in it (tap = full
+    // detail + no-VPN toggle), never a chip row eating chat
+    // height. The bottom nav auto-hides on scroll/keyboard;
+    // the header menu button (present on every tab) is the
+    // always-visible way back (ChromeNav.kt decisions). No
+    // floating pill: it overlaid the Chat/Room composer.
+    private var routeIndicator: TextView? = null
+    private var bottomNav: LinearLayout? = null
+    // No floating reveal button: it duplicated the header
+    // menu toggle (present on every tab) and covered page
+    // content. The header toggle + scroll-up + keyboard-close
+    // are the way back when the nav is hidden.
+    private var bottomNavVisible: Boolean = true
+    private var navHiddenByKeyboard: Boolean = false
+    private var imeVisible: Boolean = false
+    private var wasRouteBlocked: Boolean = false
     private var bellBadge: TextView? = null
     private lateinit var manageProfilesButton: Button
     private var addAccountBtn: Button? = null
@@ -501,15 +530,16 @@ class MainActivity : AppCompatActivity() {
     // butuh list recycle + cari/filter + grup PIN/A-Z.
     private var hubAdapter: HubAdapter? = null
     private var hubListView: ListView? = null
-    // "No VPN/proxy mode" toggles: a card pinned at the top of
-    // the Accounts screen plus a compact row under the route
-    // chip on the main Chat tab. Both positions are derived
-    // from vpnState (see DirectMode.kt), never stored
+    // "No VPN/proxy mode" toggle: its home is the Privacy tab
+    // (next to the VPN switch) and the route-detail dialog
+    // behind the chat header indicator — never a row pinned
+    // over the chat or the account list. Both positions are
+    // derived from vpnState (see DirectMode.kt), never stored
     // separately, and both run the same confirm/restore flow.
     private var noVpnSwitch: SwitchCompat? = null
     private var noVpnDesc: TextView? = null
-    private var chatNoVpnRow: LinearLayout? = null
-    private var chatNoVpnSwitch: SwitchCompat? = null
+    private var routeDialogNoVpnSwitch: SwitchCompat? = null
+    private var routeDialogNoVpnDesc: TextView? = null
     // One confirm dialog at a time: rapid taps must not stack
     // dialogs or go direct twice.
     private var noVpnConfirmShowing: Boolean = false
@@ -527,6 +557,15 @@ class MainActivity : AppCompatActivity() {
     private var hubUndoText: TextView? = null
     private var hubUndoAction: (() -> Unit)? = null
     private var hubUndoGeneration: Int = 0
+    private var downloadBanner: LinearLayout? = null
+    private var downloadBannerGeneration: Int = 0
+    // Still-live saved banner across a shell rebuild
+    // (language/theme/font): the old banner view belongs to
+    // the discarded root frame, so buildUi clears the orphan
+    // reference and re-shows this one instead of stranding
+    // Open/Share on a dead view.
+    private var pendingSavedBanner: SavedDownload? = null
+    private var pendingSavedBannerUntilMs: Long = 0L
     private var hubQuery: String = ""
     // Layar Project full-screen: daftar recycle project + chat
     // tersimpan + cari sendiri (terpisah dari cari Akun).
@@ -551,7 +590,7 @@ class MainActivity : AppCompatActivity() {
     private var agentProbeCursor: Int = 0
     private var tourMode: TourMode = TourMode.FIRST_RUN
     private var pendingWhatsNew: Boolean = false
-    // Papan pengumuman v0.5.4: paksa tampil tiap aplikasi dibuka,
+    // Papan pengumuman v0.5.5: paksa tampil tiap aplikasi dibuka,
     // tanpa penanda "sudah dilihat" — tutup hanya untuk sesi ini,
     // tombol ✨ di header Chat membukanya lagi (AnnouncementBoard.kt).
     private var announcementDialog: AlertDialog? = null
@@ -580,7 +619,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var ipText: TextView
     private lateinit var vpnSwitch: SwitchCompat
-    private lateinit var retryButton: Button
     private lateinit var webContainer: FrameLayout
     private lateinit var blockedOverlay: ScrollView
     private var sleepingPlaceholder: ScrollView? = null
@@ -812,168 +850,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-    // Room attachment download (SAF CreateDocument): tapping
-    // Unduh/Simpan on a live attachment card opens the system
-    // location picker (desktop save-dialog parity) instead of
-    // silently writing to the download folder. The bytes are
-    // already fetched+verified into the preview cache before
-    // the picker opens, so cancelling saves nothing anywhere
-    // user-visible and a failed fetch never leaves an empty
-    // chosen file behind. Mime is */* because one launcher
-    // serves every attachment kind; the suggested name (with
-    // its real extension) is passed at launch.
-    private var pendingAttachmentName: String = ""
-    private var pendingAttachmentPath: String = ""
-    private var pendingAttachmentMime: String = ""
-    private val roomAttachmentSaveLauncher =
-        registerForActivityResult(
-            ActivityResultContracts.CreateDocument("*/*")
-        ) { uri -> onAttachmentSaveResult(uri) }
-
-    private fun persistPendingAttachmentSave() {
-        getSharedPreferences("roomchat", MODE_PRIVATE).edit()
-            .putString("pending_attach_name", pendingAttachmentName)
-            .putString("pending_attach_path", pendingAttachmentPath)
-            .putString("pending_attach_mime", pendingAttachmentMime)
-            .commit()
-    }
-
-    private fun clearPendingAttachmentSave() {
-        pendingAttachmentName = ""
-        pendingAttachmentPath = ""
-        pendingAttachmentMime = ""
-        getSharedPreferences("roomchat", MODE_PRIVATE).edit()
-            .remove("pending_attach_name")
-            .remove("pending_attach_path")
-            .remove("pending_attach_mime")
-            .commit()
-    }
-
-    /** Pending attachment save, memory first, prefs after death. */
-    private fun takePendingAttachmentSave():
-        Triple<String, String, String>? {
-        if (pendingAttachmentPath.isNotEmpty()) {
-            val pending = Triple(
-                pendingAttachmentName,
-                pendingAttachmentPath,
-                pendingAttachmentMime
-            )
-            clearPendingAttachmentSave()
-            return pending
-        }
-        val prefs = getSharedPreferences("roomchat", MODE_PRIVATE)
-        val path = prefs.getString("pending_attach_path", null)
-            ?: return null
-        val pending = Triple(
-            prefs.getString("pending_attach_name", "").orEmpty(),
-            path,
-            prefs.getString("pending_attach_mime", "").orEmpty()
-        )
-        clearPendingAttachmentSave()
-        return pending
-    }
-
-    private fun onAttachmentSaveResult(uri: Uri?) {
-        val pending = takePendingAttachmentSave()
-        val name = pending?.first.orEmpty()
-            .ifEmpty { s("lampiran", "the attachment") }
-        if (uri == null) {
-            // Honest cancel: nothing was written to any folder.
-            toast(
-                s(
-                    "Unduh dibatalkan — $name tidak disimpan.",
-                    "Download cancelled — $name was not saved."
-                )
-            )
-            return
-        }
-        val cacheFile = pending?.second?.let { File(it) }
-        val mime = pending?.third.orEmpty()
-            .ifEmpty { "application/octet-stream" }
-        val actualName = safDisplayName(uri)
-            ?.takeIf { it.isNotBlank() } ?: name
-        val location = s(
-            "folder yang kamu pilih",
-            "the folder you chose"
-        )
-        io.execute {
-            var failure: String? = null
-            try {
-                if (cacheFile == null || !cacheFile.exists() ||
-                    cacheFile.length() <= 0
-                ) {
-                    throw IllegalStateException(
-                        s(
-                            "isi lampiran sudah tidak ada di cache",
-                            "the attachment bytes are gone from cache"
-                        )
-                    )
-                }
-                contentResolver.openOutputStream(uri)?.use { out ->
-                    cacheFile.inputStream().use { input ->
-                        input.copyTo(out)
-                    }
-                } ?: throw IllegalStateException(
-                    "openOutputStream null"
-                )
-            } catch (e: Exception) {
-                failure = e.message
-                // Never leave the empty/partial document the
-                // picker created at the chosen location.
-                try {
-                    DocumentsContract.deleteDocument(
-                        contentResolver, uri
-                    )
-                } catch (_: Exception) {
-                }
-            }
-            val failText = failure
-            runOnUiThread {
-                if (failText == null) {
-                    try {
-                        contentResolver
-                            .takePersistableUriPermission(
-                                uri,
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION
-                            )
-                    } catch (_: Exception) {
-                        // Grant may be session-only; the file
-                        // itself is saved either way.
-                    }
-                    if (::store.isInitialized) {
-                        store.recordRecentDownload(
-                            actualName, location,
-                            uri.toString(), mime
-                        )
-                        EventNotifications.notifyDownloadDone(
-                            this, store, actualName, location,
-                            uri.toString(), mime
-                        )
-                    }
-                    refreshFiles()
-                    toast(
-                        downloadOutcomeMessage(
-                            true, actualName, location, null,
-                            uiLang == UiLanguage.INDONESIAN
-                        )
-                    )
-                } else {
-                    if (::store.isInitialized) {
-                        EventNotifications.notifyDownloadFailed(
-                            this, store, actualName, location,
-                            failText
-                        )
-                    }
-                    toast(
-                        downloadOutcomeMessage(
-                            false, actualName, location, failText,
-                            uiLang == UiLanguage.INDONESIAN
-                        )
-                    )
-                }
-            }
-        }
-    }
+    // Room attachment download saves straight to the download
+    // folder (Gallery/Downloads by kind, or the custom folder
+    // when set) via saveAttachmentDirect — one tap, no SAF
+    // location picker every time (owner: the picker was ribet).
+    // Desktop keeps its save dialog; Android does not ask.
 
     private fun toastRoomPickLost() {
         toast(
@@ -1725,7 +1606,7 @@ class MainActivity : AppCompatActivity() {
             pendingRoomDmPeer = null
             openRoomFromNotification(slug, dmPeer)
         }
-        // Papan pengumuman v0.5.4 dipaksa tampil tiap launch.
+        // Papan pengumuman v0.5.5 dipaksa tampil tiap launch.
         // Tour pertama (pengguna baru) jalan dulu supaya papan
         // dibaca dalam bahasa pilihan dan tidak menumpuk tour;
         // tour "Yang baru" sekali-tampil menunggu di belakang
@@ -2623,13 +2504,14 @@ class MainActivity : AppCompatActivity() {
         }
 
     /**
-     * Navigasi bawah 6 tab: Chat / Akun / Project / Room /
-     * Privasi / Setelan (ikon+label, badge jumlah di Akun dan
-     * Project). Chat
-     * layar penuh: header akun aktif + chip rute yang SELALU
-     * kelihatan di atas halaman, WebView memenuhi sisa layar.
-     * Tab lain layar penuh sendiri; WebView/sesi/VPN tidak
-     * pernah dibangun ulang hanya karena pindah tab.
+     * Clean-fullscreen chrome: Chat is king — one slim header
+     * line, then the WebView owns the screen. The 6-tab bottom
+     * nav (Chat / Akun / Project / Room / Privasi / Setelan)
+     * auto-hides on scroll and while the keyboard is up; the
+     * header menu button (every tab) and a scroll back up
+     * bring it back. Tab lain layar penuh
+     * sendiri; WebView/sesi/VPN tidak pernah dibangun ulang
+     * hanya karena pindah tab atau nav sembunyi.
      */
     private fun buildUi() {
         navItems.clear()
@@ -2641,6 +2523,12 @@ class MainActivity : AppCompatActivity() {
         trackingBanners.clear()
         trackingBannerTexts.clear()
         trackingBannerButtons.clear()
+        // Saved banner likewise: its view belongs to the
+        // discarded root frame. Clear the orphan reference,
+        // invalidate its pending dismiss, and re-show it on
+        // the new shell below while it is still live.
+        downloadBanner = null
+        downloadBannerGeneration++
         val shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(canvas)
@@ -2672,7 +2560,8 @@ class MainActivity : AppCompatActivity() {
             )
         }
         shell.addView(pages)
-        shell.addView(buildBottomNav())
+        bottomNav = buildBottomNav()
+        shell.addView(bottomNav)
         val frame = FrameLayout(this).apply {
             setBackgroundColor(canvas)
             addView(
@@ -2687,22 +2576,60 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(frame) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            // Keyboard up = nav away (composer keeps the
+            // height); keyboard down restores it only when the
+            // keyboard hid it (ChromeNav decision).
+            val imeNow = insets.isVisible(
+                WindowInsetsCompat.Type.ime()
+            )
+            if (imeNow != imeVisible) {
+                imeVisible = imeNow
+                when (
+                    navActionForKeyboard(
+                        imeVisible = imeNow,
+                        navVisible = bottomNavVisible,
+                        hiddenByKeyboard = navHiddenByKeyboard
+                    )
+                ) {
+                    NavAction.HIDE -> setBottomNavVisible(
+                        false, byKeyboard = true
+                    )
+                    NavAction.SHOW -> setBottomNavVisible(true)
+                    NavAction.KEEP -> Unit
+                }
+            }
             insets
         }
         setContentView(frame)
+        // A shell rebuild (language/theme/font) keeps the nav
+        // state the user left, including WHY it is hidden: a
+        // keyboard-caused hide must still restore when the
+        // keyboard closes after the rebuild.
+        setBottomNavVisible(
+            bottomNavVisible,
+            byKeyboard = navHiddenByKeyboard
+        )
         updateActiveAccountLabel()
         showTab(currentTab)
         // Pelacakan yang sedang jalan harus tetap kelihatan
         // sesudah shell dibangun ulang.
         if (newChatTracking != null) refreshTrackingBanner()
+        val pendingBanner = pendingSavedBanner
+        if (pendingBanner != null &&
+            System.currentTimeMillis() < pendingSavedBannerUntilMs
+        ) {
+            showDownloadSavedBanner(pendingBanner)
+        } else {
+            pendingSavedBanner = null
+        }
     }
 
-    /** Bar navigasi bawah: ikon+label, target sentuh >= 56dp. */
+    /** Bar navigasi bawah ramping: ikon+label, target >= 48dp. */
     private fun buildBottomNav(): LinearLayout {
         val nav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(card)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setPadding(dp(4), dp(2), dp(4), dp(2))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -2717,7 +2644,7 @@ class MainActivity : AppCompatActivity() {
             Triple(DeckTab.SETTINGS, "⚙", s("Setelan", "Settings"))
         )
         for ((tab, icon, text) in items) {
-            val iconView = label(icon, 20f).apply {
+            val iconView = label(icon, 18f).apply {
                 gravity = Gravity.CENTER
             }
             // 6 tab: label sedikit lebih kecil supaya
@@ -2739,8 +2666,8 @@ class MainActivity : AppCompatActivity() {
             val inner = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(2), dp(4), dp(2), dp(4))
-                minimumHeight = dp(52)
+                setPadding(dp(2), dp(2), dp(2), dp(2))
+                minimumHeight = dp(48)
                 addView(iconView)
                 addView(labelView)
             }
@@ -2792,9 +2719,182 @@ class MainActivity : AppCompatActivity() {
         return nav
     }
 
+    /**
+     * Show/hide the bottom nav. Hiding gives the page the full
+     * height (the nav leaves the layout, pages expand); the
+     * header menu button on every tab is the visible way back
+     * (nothing floats over the composer). [byKeyboard]
+     * remembers a keyboard-caused hide so closing the keyboard
+     * restores exactly that one.
+     */
+    private fun setBottomNavVisible(
+        visible: Boolean,
+        byKeyboard: Boolean = false
+    ) {
+        bottomNavVisible = visible
+        navHiddenByKeyboard = !visible && byKeyboard
+        bottomNav?.visibility =
+            if (visible) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * Header menu toggle, identical on every tab: the visible
+     * way back whenever the bottom nav is hidden, including
+     * while the keyboard is up on menu tabs and Room. Fixed
+     * 40x48dp with the glyph sized in DIP so large font scale
+     * cannot push neighbouring header controls off-screen.
+     */
+    private fun menuToggleButton(): Button =
+        smallButton("☰") { toggleBottomNav() }.apply {
+            setTextSize(
+                android.util.TypedValue.COMPLEX_UNIT_DIP, 17f
+            )
+            setTextColor(ink)
+            background = roundedBg(Color.TRANSPARENT, 12)
+            minWidth = dp(40)
+            minimumWidth = dp(40)
+            minHeight = dp(48)
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                dp(40), dp(48)
+            )
+            contentDescription = s(
+                "Menu bawah: tampilkan atau sembunyikan " +
+                    "Chat, Akun, Project, Room, Privasi, Setelan",
+                "Bottom menu: show or hide Chat, Accounts, " +
+                    "Projects, Room, Privacy, Settings"
+            )
+        }
+
+    /** Page title row with the header menu toggle first. */
+    private fun pageTitleRow(text: String): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(menuToggleButton())
+            addView(pageTitle(text).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                )
+            })
+        }
+
+    /** Header menu button: toggle the bottom nav by hand. */
+    private fun toggleBottomNav() {
+        setBottomNavVisible(!bottomNavVisible)
+    }
+
+    // Scroll observer state (one gesture at a time). The
+    // pending action is applied only on release: toggling
+    // the nav mid-gesture resizes the page under the finger.
+    private var swipeStartX: Float = 0f
+    private var swipeStartY: Float = 0f
+    private var swipeActed: Boolean = false
+    private var swipePending: NavAction = NavAction.KEEP
+
+    /**
+     * Observe-only scroll detection for nav auto-hide: a
+     * deliberate swipe up while reading Chat or Room hides
+     * the nav; swipe down brings it back. Menu tabs
+     * (Accounts/Projects/Privacy/Settings) keep the nav —
+     * there it is the primary wayfinding. Keyboard hiding
+     * applies everywhere, and every tab header carries the
+     * menu toggle as the visible way back. Never consumes
+     * the touch, never fires during the tour, never while
+     * TalkBack touch exploration is on (its swipe gestures
+     * are navigation, not scrolling), and a second finger
+     * (pinch zoom) cancels tracking for the whole gesture.
+     * The toggle applies on ACTION_UP only, so the page
+     * never resizes in the middle of a gesture; a cancelled
+     * gesture applies nothing.
+     */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (mainUiStarted && tourOverlay == null) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    // TalkBack check once per gesture, never
+                    // per MOVE (low-end CPU budget). A gesture
+                    // that starts under touch exploration is
+                    // not tracked at all.
+                    swipeStartX = event.x
+                    swipeStartY = event.y
+                    swipePending = NavAction.KEEP
+                    swipeActed = touchExplorationOn()
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    // Pinch/multi-touch: not a nav swipe. Stay
+                    // cancelled until every finger lifts.
+                    swipeActed = true
+                    swipePending = NavAction.KEEP
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!swipeActed && event.pointerCount > 1) {
+                        swipeActed = true
+                        swipePending = NavAction.KEEP
+                    }
+                    if (!swipeActed) {
+                        swipePending = navPendingForMove(
+                            pending = swipePending,
+                            dxPx = event.x - swipeStartX,
+                            dyPx = event.y - swipeStartY,
+                            thresholdPx = dp(72).toFloat()
+                        )
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!swipeActed) {
+                        when (swipePending) {
+                            NavAction.HIDE -> if (
+                                bottomNavVisible &&
+                                (currentTab == DeckTab.CHAT ||
+                                    currentTab == DeckTab.ROOM)
+                            ) {
+                                setBottomNavVisible(false)
+                            }
+                            NavAction.SHOW -> if (
+                                !bottomNavVisible && !imeVisible
+                            ) {
+                                setBottomNavVisible(true)
+                            }
+                            NavAction.KEEP -> Unit
+                        }
+                    }
+                    swipeActed = false
+                    swipePending = NavAction.KEEP
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    swipeActed = false
+                    swipePending = NavAction.KEEP
+                }
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    private val accessibilityManager: AccessibilityManager?
+        by lazy {
+            getSystemService(AccessibilityManager::class.java)
+        }
+
+    private fun touchExplorationOn(): Boolean {
+        val manager = accessibilityManager ?: return false
+        return manager.isEnabled &&
+            manager.isTouchExplorationEnabled
+    }
+
     /** Pindah tab: hanya visibilitas + segarkan isi tab tujuan. */
     private fun showTab(tab: DeckTab) {
         currentTab = tab
+        // Menu tabs always show the nav (auto-hide is a
+        // Chat/Room reading behaviour; arriving via the bell,
+        // a shortcut or Back must not strand the user).
+        // Keyboard-hidden stays hidden until the keyboard
+        // closes; the header menu toggle stays visible.
+        if (tab != DeckTab.CHAT && tab != DeckTab.ROOM &&
+            !bottomNavVisible && !imeVisible
+        ) {
+            setBottomNavVisible(true)
+        }
         chatPage?.visibility =
             if (tab == DeckTab.CHAT) View.VISIBLE else View.GONE
         accountsPage?.visibility =
@@ -2839,7 +2939,7 @@ class MainActivity : AppCompatActivity() {
         }
         when (tab) {
             DeckTab.CHAT -> {
-                updateRouteChip()
+                updateRouteIndicator()
                 syncNoVpnToggle()
             }
             DeckTab.ACCOUNTS -> refreshHub()
@@ -2881,72 +2981,183 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Chip rute di atas chat, selalu kelihatan: timezone +
-     * bahasa halaman + bukti IP. Hijau HANYA bila IP terbukti
-     * berganti lewat tunnel; keadaan lain jujur apa adanya.
+     * Full route detail text (timezone + page language + IP
+     * proof), shown in the route dialog. Green ONLY when the
+     * IP is proven changed through the tunnel; every other
+     * state says plainly what it is.
      */
-    private fun updateRouteChip() {
-        val chip = routeChip ?: return
+    private fun routeDetailText(): String {
         val eff = currentEffectiveIsolation()
         val zone = eff.timeZone ?: s("zona sistem", "system zone")
         val lang = eff.language ?: s("bahasa sistem", "system language")
         val state = vpnState
-        val (text, bg, fg) = when {
-            ipVerifiedOk(state, lastDirectIp) -> Triple(
-                s(
-                    "● $zone · $lang · IP terverifikasi OK",
-                    "● $zone · $lang · IP verified OK"
-                ),
+        return when {
+            ipVerifiedOk(state, lastDirectIp) -> s(
+                "● $zone · $lang · IP terverifikasi OK",
+                "● $zone · $lang · IP verified OK"
+            )
+            state.status == VpnStatus.CONNECTED -> s(
+                "● $zone · $lang · VPN terhubung, IP belum " +
+                    "terbukti berganti",
+                "● $zone · $lang · VPN connected, IP change " +
+                    "not proven yet"
+            )
+            state.status == VpnStatus.CONNECTING -> s(
+                "● $zone · $lang · VPN menyambung… diblokir " +
+                    "(fail-closed)",
+                "● $zone · $lang · VPN connecting… blocked " +
+                    "(fail-closed)"
+            )
+            state.status == VpnStatus.FAILED -> s(
+                "● $zone · $lang · VPN gagal — trafik diblokir",
+                "● $zone · $lang · VPN failed — traffic blocked"
+            )
+            else -> s(
+                "● $zone · $lang · VPN mati — IP asli",
+                "● $zone · $lang · VPN off — real IP"
+            )
+        }
+    }
+
+    /**
+     * Small route indicator in the one-line chat header. It
+     * must never read safer than the route (ChromeNav):
+     * verified = green "● VPN", direct = amber "● IP asli /
+     * real IP" warning, connecting/failed = red "● Diblokir /
+     * Blocked", connected-unproven = amber "● VPN?". Tap opens
+     * the full detail + no-VPN toggle dialog.
+     */
+    private fun updateRouteIndicator() {
+        val indicator = routeIndicator ?: return
+        val state = vpnState
+        val kind = routeIndicatorState(
+            state.status, ipVerifiedOk(state, lastDirectIp)
+        )
+        val (text, bg, fg) = when (kind) {
+            RouteIndicatorState.VERIFIED -> Triple(
+                "● VPN",
                 Color.argb(38, 52, 199, 89),
                 if (night) Color.parseColor("#30d158")
                 else Color.parseColor("#1a7f37")
             )
-            state.status == VpnStatus.CONNECTED -> Triple(
-                s(
-                    "● $zone · $lang · VPN terhubung, IP belum " +
-                        "terbukti berganti",
-                    "● $zone · $lang · VPN connected, IP change " +
-                        "not proven yet"
-                ),
+            RouteIndicatorState.UNPROVEN -> Triple(
+                "● VPN?",
                 Color.argb(38, 255, 149, 0),
                 if (night) Color.parseColor("#ff9f0a")
                 else Color.parseColor("#9a6200")
             )
-            state.status == VpnStatus.CONNECTING -> Triple(
-                s(
-                    "● $zone · $lang · VPN menyambung… diblokir " +
-                        "(fail-closed)",
-                    "● $zone · $lang · VPN connecting… blocked " +
-                        "(fail-closed)"
-                ),
-                Color.argb(38, 255, 149, 0),
-                if (night) Color.parseColor("#ff9f0a")
-                else Color.parseColor("#9a6200")
-            )
-            state.status == VpnStatus.FAILED -> Triple(
-                s(
-                    "● $zone · $lang · VPN gagal — trafik diblokir",
-                    "● $zone · $lang · VPN failed — traffic blocked"
-                ),
+            RouteIndicatorState.BLOCKED -> Triple(
+                s("● Diblokir", "● Blocked"),
                 Color.argb(38, 255, 59, 48),
                 danger
             )
-            else -> Triple(
-                s(
-                    "● $zone · $lang · VPN mati — IP asli",
-                    "● $zone · $lang · VPN off — real IP"
-                ),
-                fillControl,
-                inkSecondary
+            RouteIndicatorState.DIRECT -> Triple(
+                s("● IP asli", "● Real IP"),
+                Color.argb(38, 255, 149, 0),
+                if (night) Color.parseColor("#ff9f0a")
+                else Color.parseColor("#9a6200")
             )
         }
-        chip.text = text
-        chip.background = roundedBg(bg, 980)
-        chip.setTextColor(fg)
-        chip.contentDescription = s(
-            "Rute internet: $text. Ketuk untuk membuka Privasi.",
-            "Internet route: $text. Tap to open Privacy."
+        indicator.text = text
+        indicator.background = roundedBg(bg, 980)
+        indicator.setTextColor(fg)
+        indicator.contentDescription = s(
+            "Indikator rute: ${routeDetailText()}. Ketuk " +
+                "untuk detail rute dan mode tanpa VPN/proxy.",
+            "Route indicator: ${routeDetailText()}. Tap for " +
+                "route details and no VPN/proxy mode."
         )
+    }
+
+    /**
+     * Route detail behind the header indicator: full proof
+     * text, the no-VPN/proxy toggle (same derived switch +
+     * confirm/restore flow as Privacy), and a door to the
+     * Privacy tab. This replaces the old chip row + chat
+     * toggle row without hiding the warning states.
+     */
+    private fun showRouteDetailDialog() {
+        if (isFinishing || isDestroyed) return
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        container.addView(
+            label(routeDetailText(), 15f, bold = true).apply {
+                isSingleLine = false
+                ellipsize = null
+            }
+        )
+        container.addView(
+            label(
+                s(
+                    "Hijau hanya bila IP terbukti berganti " +
+                        "lewat VPN. Diblokir berarti halaman " +
+                        "ditahan fail-closed supaya IP asli " +
+                        "tidak bocor; IP asli berarti koneksi " +
+                        "langsung tanpa VPN/proxy.",
+                    "Green only when the IP is proven changed " +
+                        "through the VPN. Blocked means pages " +
+                        "are held fail-closed so your real IP " +
+                        "cannot leak; Real IP means a direct " +
+                        "connection without VPN/proxy."
+                ),
+                14f, color = inkSecondary
+            ).apply {
+                isSingleLine = false
+                ellipsize = null
+                setPadding(0, dp(8), 0, dp(4))
+            }
+        )
+        routeDialogNoVpnSwitch = SwitchCompat(this).apply {
+            text = s(
+                "Mode tanpa VPN/proxy",
+                "No VPN/proxy mode"
+            )
+            textSize = 16f
+            setTextColor(ink)
+            setTypeface(typeface, Typeface.BOLD)
+            minHeight = dp(52)
+            isSingleLine = false
+            ellipsize = null
+            setOnCheckedChangeListener { _, checked ->
+                onNoVpnToggleChanged(checked)
+            }
+        }
+        container.addView(routeDialogNoVpnSwitch)
+        routeDialogNoVpnDesc = label(
+            "", 13f, color = inkSecondary
+        ).apply {
+            isSingleLine = false
+            ellipsize = null
+        }
+        container.addView(routeDialogNoVpnDesc)
+        lateinit var dialog: AlertDialog
+        container.addView(
+            smallButton(
+                s("Buka Privasi", "Open Privacy")
+            ) {
+                dialog.dismiss()
+                showTab(DeckTab.PRIVACY)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(12) }
+            }
+        )
+        dialog = AlertDialog.Builder(this)
+            .setTitle(s("Rute internet", "Internet route"))
+            .setView(ScrollView(this).apply {
+                addView(container)
+            })
+            .setNegativeButton(s("Tutup", "Close"), null)
+            .setOnDismissListener {
+                routeDialogNoVpnSwitch = null
+                routeDialogNoVpnDesc = null
+            }
+            .show()
+        syncNoVpnToggle()
     }
 
 
@@ -3101,7 +3312,15 @@ class MainActivity : AppCompatActivity() {
         ) { cancelNewSideChatTracking() }
     }
 
-    /** Layar Chat: header akun + chip rute + halaman Muse. */
+    /**
+     * Layar Chat clean-fullscreen: SATU baris header ramping
+     * (menu, akun aktif, indikator rute kecil, kembali, muat
+     * ulang, lonceng keputusan, menu ⋮), lalu halaman Muse
+     * memenuhi sisa layar. Tidak ada baris chip rute, baris
+     * mode tanpa VPN, atau baris coba-lagi di atas chat —
+     * detail rute + toggle ada di balik indikator, aksi
+     * sekunder di ⋮, coba lagi di overlay fail-closed.
+     */
     private fun buildChatPage(): LinearLayout {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3110,23 +3329,94 @@ class MainActivity : AppCompatActivity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(6), dp(8), dp(2))
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+            minimumHeight = dp(48)
         }
-        activeAvatar = label("", 14f, bold = true, color = Color.WHITE)
+        // 320dp at font scale 2.0: the account name was the
+        // only flexible item and shrank to a couple of huge
+        // glyphs. Narrow screens give it room back: icon
+        // buttons 36dp wide (still 48dp tall), route cap
+        // tighter, and the name wraps to 2 lines with its
+        // effective size capped (see label below).
+        val narrowHeader =
+            resources.configuration.screenWidthDp < 400
+        val headerButtonDp = if (narrowHeader) 36 else 40
+        fun navButton(
+            text: String, desc: String, action: () -> Unit
+        ): Button = smallButton(text, action).apply {
+            // Icon glyph in DIP, not SP: at font scale 2.0 an
+            // SP glyph doubles and pushes the overflow button
+            // off a 320dp header. The content description
+            // carries the meaning for TalkBack.
+            setTextSize(
+                android.util.TypedValue.COMPLEX_UNIT_DIP, 17f
+            )
+            setTextColor(ink)
+            background = roundedBg(Color.TRANSPARENT, 12)
+            // Fixed-width buttons (36dp narrow / 40dp else)
+            // + capped route indicator + padding leave the
+            // account name a readable share even at 320dp.
+            minWidth = dp(headerButtonDp)
+            minimumWidth = dp(headerButtonDp)
+            minHeight = dp(48)
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                dp(headerButtonDp), dp(48)
+            )
+            contentDescription = desc
+        }
+        // Menu: the always-visible way to show/hide the bottom
+        // nav by hand (auto-hide also returns via scroll up
+        // or closing the keyboard).
+        header.addView(menuToggleButton().apply {
+            if (narrowHeader) {
+                minWidth = dp(36)
+                minimumWidth = dp(36)
+                layoutParams = LinearLayout.LayoutParams(
+                    dp(36), dp(48)
+                )
+            }
+        })
+        activeAvatar = label("", 12f, bold = true, color = Color.WHITE)
             .apply {
                 gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                setTextSize(
+                    android.util.TypedValue.COMPLEX_UNIT_DIP, 12f
+                )
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+                // Narrow phone: the avatar yields so the
+                // account name and every header control fit;
+                // the name itself stays.
+                visibility = if (
+                    resources.configuration.screenWidthDp < 400
+                ) {
+                    View.GONE
+                } else {
+                    View.VISIBLE
+                }
             }
         header.addView(activeAvatar)
-        activeAccountLabel = label("", 17f, bold = true).apply {
-            isSingleLine = true
+        activeAccountLabel = label("", 15f, bold = true).apply {
+            // Cap the EFFECTIVE size at ~18dp: at font scale
+            // 2.0 a plain 15sp name is 30dp glyphs and only
+            // 2-3 fit the flexible slot. The full name stays
+            // in the content description (updateActiveAccount-
+            // Label) and one tap opens the account list.
+            val fontScale =
+                resources.configuration.fontScale.coerceAtLeast(1f)
+            setTextSize(
+                android.util.TypedValue.COMPLEX_UNIT_SP,
+                minOf(15f * fontScale, 18f) / fontScale
+            )
+            isSingleLine = !narrowHeader
+            maxLines = if (narrowHeader) 2 else 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            ).apply { marginStart = dp(8) }
+            ).apply { marginStart = dp(6) }
             isClickable = true
             isFocusable = true
-            minHeight = dp(44)
+            minHeight = dp(48)
             gravity = Gravity.CENTER_VERTICAL
             contentDescription = s(
                 "Akun aktif. Ketuk untuk membuka daftar semua akun.",
@@ -3135,20 +3425,35 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { showTab(DeckTab.ACCOUNTS) }
         }
         header.addView(activeAccountLabel)
-        fun navButton(
-            text: String, desc: String, action: () -> Unit
-        ): Button = smallButton(text, action).apply {
-            textSize = 17f
-            setTextColor(ink)
-            background = roundedBg(Color.TRANSPARENT, 12)
-            // 40dp: 7 header buttons + avatar must fit a 360dp
-            // phone with the account label still readable.
-            minWidth = dp(40)
-            minimumWidth = dp(40)
-            minHeight = dp(44)
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-            contentDescription = desc
+        // Small route indicator: state always visible, detail
+        // + no-VPN toggle one tap away (showRouteDetailDialog).
+        routeIndicator = label("", 11f, bold = true).apply {
+            // Wraps to two lines inside its cap at large font
+            // instead of pushing controls off the header; the
+            // warning words are never ellipsized away.
+            isSingleLine = false
+            maxLines = 2
+            ellipsize = null
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            maxWidth = dp(if (narrowHeader) 54 else 72)
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            isClickable = true
+            isFocusable = true
+            // 320dp / font 2.0: shrink instead of pushing the
+            // ⋮ button off the header edge.
+            androidx.core.widget.TextViewCompat
+                .setAutoSizeTextTypeUniformWithConfiguration(
+                    this, 8, 11, 1,
+                    android.util.TypedValue.COMPLEX_UNIT_SP
+                )
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { showRouteDetailDialog() }
         }
+        header.addView(routeIndicator)
         fun blockedToast() = toast(
             s(
                 "Halaman ditahan (fail-closed): VPN belum terbukti tersambung, jadi navigasi halaman belum bisa dipakai.",
@@ -3171,22 +3476,6 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         })
-        header.addView(navButton(
-            "›",
-            s("Maju ke halaman berikutnya", "Forward to the next page")
-        ) {
-            val web = activeWebView()
-            when {
-                vpnState.blocked -> blockedToast()
-                web != null && web.canGoForward() -> web.goForward()
-                else -> toast(
-                    s(
-                        "Tidak ada halaman berikutnya di akun ini.",
-                        "No next page on this account."
-                    )
-                )
-            }
-        })
         fun noPageToast() = toast(
             s(
                 "Belum ada halaman akun yang terbuka. Bangunkan/pilih akun di tab Akun dulu.",
@@ -3202,21 +3491,13 @@ class MainActivity : AppCompatActivity() {
                 else -> noPageToast()
             }
         })
-        header.addView(navButton(
-            "⌂", s("Ke beranda Muse", "Go to the Muse home page")
-        ) {
-            when {
-                vpnState.blocked -> blockedToast()
-                activeWebView() != null ->
-                    activeWebView()?.loadUrl(HOME_URL)
-                else -> noPageToast()
-            }
-        })
         // Lonceng decision inbox: angka = akun yang menunggu
         // keputusanmu. Ketuk membuka Akun tersaring keputusan;
         // persetujuan tetap diklik di halaman akun itu.
         val bellFrame = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            layoutParams = LinearLayout.LayoutParams(
+                dp(headerButtonDp), dp(48)
+            )
         }
         val bellButton = navButton(
             "🔔",
@@ -3249,118 +3530,21 @@ class MainActivity : AppCompatActivity() {
             }
         bellFrame.addView(bellBadge)
         header.addView(bellFrame)
-        // Pintu Unduhan yang terlihat: menu download tidak boleh
-        // terkubur di Setelan (komplain user tidak menemukannya).
         header.addView(navButton(
-            "⬇",
+            "⋮",
             s(
-                "Unduhan & folder — file yang sudah diunduh",
-                "Downloads & folder — your downloaded files"
+                "Menu chat lainnya: maju, beranda, unduhan, " +
+                    "yang baru",
+                "More chat actions: forward, home, downloads, " +
+                    "what's new"
             )
-        ) { showTab(DeckTab.FILES) })
-        // Tombol kecil papan pengumuman v0.5.4: papan dipaksa
-        // tampil tiap launch, tombol ini membukanya lagi sesudah
-        // ditutup (tutup hanya untuk sesi ini).
-        header.addView(navButton(
-            "✨",
-            s(
-                "Yang baru di v0.5.4 — buka papan pengumuman",
-                "What's new in v0.5.4 — open the announcement board"
-            )
-        ) { showAnnouncementBoard() })
+        ) { showChatOverflowMenu() })
         content.addView(header)
-
-        // Chip rute selalu kelihatan di atas halaman chat.
-        routeChip = label("", 13f, bold = true).apply {
-            isSingleLine = false
-            ellipsize = null
-            gravity = Gravity.CENTER
-            minHeight = dp(44)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            isClickable = true
-            isFocusable = true
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(12), dp(2), dp(12), dp(6)) }
-            setOnClickListener { showTab(DeckTab.PRIVACY) }
-        }
-        content.addView(routeChip)
-        // Compact no-VPN/proxy toggle on the main Chat tab,
-        // right under the route chip: the same derived switch
-        // and confirm/restore flow as the Accounts card, so
-        // going direct (or back) never needs a tab hunt. The
-        // label takes the remaining width and wraps fully at
-        // large font scales; the switch keeps its own size
-        // and a >=48dp touch target, so nothing clips or
-        // squeezes the switch off-screen.
-        chatNoVpnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = roundedBg(card, 14, hairline)
-            setPadding(dp(12), dp(2), dp(8), dp(2))
-            minimumHeight = dp(48)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(12), 0, dp(12), dp(6)) }
-        }
-        chatNoVpnRow?.addView(
-            label(
-                s(
-                    "Mode tanpa VPN/proxy",
-                    "No VPN/proxy mode"
-                ),
-                14f, bold = true
-            ).apply {
-                isSingleLine = false
-                ellipsize = null
-                layoutParams = LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-                )
-            }
-        )
-        chatNoVpnSwitch = SwitchCompat(this).apply {
-            minHeight = dp(48)
-            minWidth = dp(56)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            setOnCheckedChangeListener { _, checked ->
-                onNoVpnToggleChanged(checked)
-            }
-        }
-        chatNoVpnRow?.addView(chatNoVpnSwitch)
-        content.addView(chatNoVpnRow)
-        syncNoVpnToggle()
+        updateRouteIndicator()
         // Banner pelacakan side chat baru, di atas halaman:
         // kelihatan selagi pengguna mengetik pesan pertama.
+        // Hanya tampil selagi pelacakan jalan.
         content.addView(buildTrackingBanner())
-
-        // Coba lagi hanya tampil saat VPN gagal: satu baris penuh.
-        retryButton = smallButton(
-            s("Coba lagi sambungkan VPN", "Try connecting the VPN again")
-        ) {
-            val selected = profiles.firstOrNull {
-                it.id == store.selectedProfileId
-            }
-            if (selected != null) requestConnect(selected) else toast(
-                s(
-                    "Belum ada profil VPN. Buka tab Privasi, lalu " +
-                        "Impor file .conf.",
-                    "No VPN profile yet. Open the Privacy tab, " +
-                        "then Import .conf file."
-                )
-            )
-        }.apply {
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(12), 0, dp(12), dp(6)) }
-        }
-        content.addView(retryButton)
 
         if (testMediaKind != null || testAutofill || testArtifact) {
             // Hanya emulator CI (debug): hasil halaman uji
@@ -3458,12 +3642,87 @@ class MainActivity : AppCompatActivity() {
         return content
     }
 
-    /** Judul layar tab (File/Privasi/Setelan). */
+    /**
+     * Secondary chat actions behind ⋮, so the header stays one
+     * slim line: forward, Muse home, Downloads & folder (the
+     * visible door users asked for, one tap further), and the
+     * what's-new board. Nothing is removed, only rehoused;
+     * every label says exactly what it opens.
+     */
+    private fun showChatOverflowMenu() {
+        fun blockedToast() = toast(
+            s(
+                "Halaman ditahan (fail-closed): VPN belum terbukti tersambung, jadi navigasi halaman belum bisa dipakai.",
+                "Page held (fail-closed): the VPN is not proven connected yet, so page navigation cannot be used yet."
+            )
+        )
+        fun noPageToast() = toast(
+            s(
+                "Belum ada halaman akun yang terbuka. Bangunkan/pilih akun di tab Akun dulu.",
+                "No account page is open yet. Wake or pick an account in the Accounts tab first."
+            )
+        )
+        choiceDialog(
+            title = s("Menu chat", "Chat menu"),
+            message = s(
+                "Aksi halaman akun aktif dan pintu lain yang " +
+                    "tidak muat di header ramping.",
+                "Actions for the active account page and the " +
+                    "other doors that do not fit the slim header."
+            ),
+            choices = listOf(
+                "› " + s(
+                    "Maju ke halaman berikutnya",
+                    "Forward to the next page"
+                ),
+                "⌂ " + s(
+                    "Ke beranda Muse",
+                    "Go to the Muse home page"
+                ),
+                "⬇ " + s(
+                    "Unduhan & folder — file yang sudah diunduh",
+                    "Downloads & folder — your downloaded files"
+                ),
+                "✨ " + s(
+                    "Yang baru di v0.5.5 — buka papan pengumuman",
+                    "What's new in v0.5.5 — open the announcement board"
+                )
+            ),
+            negativeLabel = s("Batal", "Cancel")
+        ) { action ->
+            when (action) {
+                0 -> {
+                    val web = activeWebView()
+                    when {
+                        vpnState.blocked -> blockedToast()
+                        web != null && web.canGoForward() ->
+                            web.goForward()
+                        else -> toast(
+                            s(
+                                "Tidak ada halaman berikutnya di akun ini.",
+                                "No next page on this account."
+                            )
+                        )
+                    }
+                }
+                1 -> when {
+                    vpnState.blocked -> blockedToast()
+                    activeWebView() != null ->
+                        activeWebView()?.loadUrl(HOME_URL)
+                    else -> noPageToast()
+                }
+                2 -> showTab(DeckTab.FILES)
+                3 -> showAnnouncementBoard()
+            }
+        }
+    }
+
+    /** Judul layar tab ramping (File/Privasi/Setelan/Room). */
     private fun pageTitle(text: String): TextView =
-        label(text, 24f, bold = true).apply {
+        label(text, 20f, bold = true).apply {
             isSingleLine = false
             ellipsize = null
-            setPadding(0, dp(6), 0, dp(8))
+            setPadding(0, dp(4), 0, dp(6))
         }
 
     /** Baris menu layar: teks UTUH (wrap), target >= 52dp. */
@@ -3482,7 +3741,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun sectionTitle(text: String): TextView =
         label(text, 14f, bold = true, color = inkSecondary).apply {
-            setPadding(dp(4), dp(18), dp(4), dp(6))
+            setPadding(dp(4), dp(12), dp(4), dp(4))
             isSingleLine = false
             ellipsize = null
         }
@@ -3491,7 +3750,7 @@ class MainActivity : AppCompatActivity() {
     private fun buildFilesPage(): ScrollView {
         filesContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(24))
+            setPadding(dp(12), dp(6), dp(12), dp(20))
         }
         return ScrollView(this).apply {
             setBackgroundColor(canvas)
@@ -3507,7 +3766,7 @@ class MainActivity : AppCompatActivity() {
         content.addView(menuRow(s("← Kembali", "← Back")) {
             showTab(DeckTab.SETTINGS)
         })
-        content.addView(pageTitle(s("Unduhan & folder", "Downloads & folder")))
+        content.addView(pageTitleRow(s("Unduhan & folder", "Downloads & folder")))
         content.addView(
             label(
                 downloadFolderLabel() + "\n" + if (
@@ -3516,26 +3775,35 @@ class MainActivity : AppCompatActivity() {
                     s(
                         "Semua unduhan masuk folder custom itu " +
                             "(foto/video juga, bukan Galeri). " +
-                            "Tekan lama foto/video/file di halaman " +
-                            "Muse untuk Simpan/Bagikan. Ketuk " +
-                            "file di bawah untuk Buka/Bagikan.",
+                            "Ketuk Download di menu titik tiga " +
+                            "media Muse, atau tekan lama " +
+                            "foto/video/file-nya: langsung " +
+                            "tersimpan, tanpa pilih folder. " +
+                            "Ketuk file di bawah untuk " +
+                            "Buka/Bagikan.",
                         "Every download goes to that custom " +
                             "folder (photos/videos too, not the " +
-                            "Gallery). Long-press a photo/video/file " +
-                            "on the Muse page to Save/Share. " +
-                            "Tap a file below to Open/Share."
+                            "Gallery). Tap Download in Muse's " +
+                            "media menu, or long-press the " +
+                            "photo/video/file: it saves straight " +
+                            "away, no folder picking. Tap a file " +
+                            "below to Open/Share."
                     )
                 } else {
                     s(
                         "Foto/video ada di Galeri, file lain di " +
-                            "Downloads. Tekan lama foto/video di " +
-                            "halaman Muse untuk Simpan/Bagikan. " +
-                            "Ketuk file di bawah untuk Buka/Bagikan.",
+                            "Downloads. Ketuk Download di menu " +
+                            "titik tiga media Muse, atau tekan " +
+                            "lama foto/video/file-nya: langsung " +
+                            "tersimpan, tanpa pilih folder. " +
+                            "Ketuk file di bawah untuk " +
+                            "Buka/Bagikan.",
                         "Photos/videos are in the Gallery, other " +
-                            "files in Downloads. Long-press a " +
-                            "photo/video/file on the Muse page to " +
-                            "Save/Share. Tap a file below to " +
-                            "Open/Share."
+                            "files in Downloads. Tap Download in " +
+                            "Muse's media menu, or long-press the " +
+                            "photo/video/file: it saves straight " +
+                            "away, no folder picking. Tap a file " +
+                            "below to Open/Share."
                     )
                 },
                 14f, color = inkSecondary
@@ -3663,9 +3931,9 @@ class MainActivity : AppCompatActivity() {
     private fun buildPrivacyPage(): ScrollView {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(24))
+            setPadding(dp(12), dp(6), dp(12), dp(20))
         }
-        content.addView(pageTitle(s("Privasi", "Privacy")))
+        content.addView(pageTitleRow(s("Privasi", "Privacy")))
         // Kartu rute: hijau hanya saat IP terverifikasi.
         routeCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3728,6 +3996,48 @@ class MainActivity : AppCompatActivity() {
             }
         }
         content.addView(vpnSwitch)
+        // No VPN/proxy mode lives here (and in the route
+        // dialog behind the chat indicator), next to the VPN
+        // switch it mirrors — not pinned over Chat or the
+        // account list. Derived from vpnState, same
+        // confirm/restore flow; text wraps fully at large
+        // font scales instead of clipping.
+        val noVpnCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(card, 14, hairline)
+            setPadding(dp(12), dp(6), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        noVpnSwitch = SwitchCompat(this).apply {
+            text = s(
+                "Mode tanpa VPN/proxy",
+                "No VPN/proxy mode"
+            )
+            textSize = 16f
+            setTextColor(ink)
+            setTypeface(typeface, Typeface.BOLD)
+            minHeight = dp(52)
+            isSingleLine = false
+            ellipsize = null
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnCheckedChangeListener { _, checked ->
+                onNoVpnToggleChanged(checked)
+            }
+        }
+        noVpnCard.addView(noVpnSwitch)
+        noVpnDesc = label("", 13f, color = inkSecondary).apply {
+            isSingleLine = false
+            ellipsize = null
+        }
+        noVpnCard.addView(noVpnDesc)
+        content.addView(noVpnCard)
+        syncNoVpnToggle()
         content.addView(menuRow(
             s("Impor file .conf", "Import .conf file")
         ) { importLauncher.launch(arrayOf("*/*")) })
@@ -3752,7 +4062,8 @@ class MainActivity : AppCompatActivity() {
         // selama VPN diinginkan. Toggle-nya dikunci supaya tidak
         // ada jalan diam-diam membocorkan IP asli; direct hanya
         // sesudah pilihan eksplisit pengguna — mode tanpa
-        // VPN/proxy di Chat/Akun (sesudah peringatan), switch
+        // VPN/proxy di Privasi/dialog indikator rute (sesudah
+        // peringatan), switch
         // VPN di Privasi ini, tombol Matikan VPN di overlay
         // terblokir, atau izin VPN yang tidak diberikan.
         // Copy di bawah menyebut semua jalur itu apa adanya;
@@ -3777,7 +4088,8 @@ class MainActivity : AppCompatActivity() {
                     "supaya IP asli tidak bocor. Koneksi " +
                     "langsung hanya sesudah pilihan " +
                     "eksplisitmu sendiri: mode tanpa " +
-                    "VPN/proxy di tab Chat/Akun (sesudah " +
+                    "VPN/proxy di Privasi ini atau dialog " +
+                    "indikator rute di Chat (sesudah " +
                     "peringatan), mematikan switch VPN di " +
                     "Privasi ini, tombol Matikan VPN di " +
                     "layar terblokir, atau tidak memberi " +
@@ -3788,8 +4100,9 @@ class MainActivity : AppCompatActivity() {
                     "stay blocked so your real IP cannot " +
                     "leak. A direct connection happens only " +
                     "after your own explicit choice: no " +
-                    "VPN/proxy mode in the Chat/Accounts tab " +
-                    "(after a warning), turning off the VPN " +
+                    "VPN/proxy mode here in Privacy or in the " +
+                    "route-indicator dialog on Chat (after a " +
+                    "warning), turning off the VPN " +
                     "switch here in Privacy, the Turn VPN " +
                     "off button on the blocked screen, or " +
                     "not granting VPN permission."
@@ -3804,7 +4117,8 @@ class MainActivity : AppCompatActivity() {
                         "ke IP asli. Ini tidak bisa dimatikan. " +
                         "Koneksi langsung hanya sesudah " +
                         "pilihan eksplisitmu sendiri: mode " +
-                        "tanpa VPN/proxy di tab Chat/Akun " +
+                        "tanpa VPN/proxy di Privasi ini atau " +
+                        "dialog indikator rute di Chat " +
                         "(sesudah peringatan), mematikan " +
                         "switch VPN di Privasi ini, tombol " +
                         "Matikan VPN di layar terblokir, atau " +
@@ -3815,8 +4129,9 @@ class MainActivity : AppCompatActivity() {
                         "cannot be turned off. A direct " +
                         "connection happens only after your " +
                         "own explicit choice: no VPN/proxy " +
-                        "mode in the Chat/Accounts tab (after " +
-                        "a warning), turning off the VPN " +
+                        "mode here in Privacy or in the " +
+                        "route-indicator dialog on Chat " +
+                        "(after a warning), turning off the VPN " +
                         "switch here in Privacy, the Turn VPN " +
                         "off button on the blocked screen, or " +
                         "not granting VPN permission."
@@ -3976,9 +4291,9 @@ class MainActivity : AppCompatActivity() {
     private fun buildSettingsPage(): ScrollView {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(24))
+            setPadding(dp(12), dp(6), dp(12), dp(20))
         }
-        content.addView(pageTitle(s("Setelan", "Settings")))
+        content.addView(pageTitleRow(s("Setelan", "Settings")))
         // Keep-alive card: the one background switch, with its
         // cost and exits stated where the user flips it.
         val keepAliveCard = LinearLayout(this).apply {
@@ -5918,10 +6233,9 @@ class MainActivity : AppCompatActivity() {
         // ---------------- list screen ----------------
 
         private fun renderList() {
-            content.addView(fullButton(s("← Kembali", "← Back")) {
-                showTab(DeckTab.CHAT)
-            })
-            content.addView(pageTitle("Room & broadcast"))
+            // Slim header: menu toggle + title, same as the
+            // other tabs (visible way back while typing).
+            content.addView(pageTitleRow("Room & broadcast"))
             content.addView(
                 wrapLabel(
                     s(
@@ -5947,9 +6261,6 @@ class MainActivity : AppCompatActivity() {
                 renderSetupSection(step = 0)
             }
             renderBroadcastSection()
-            content.addView(fullButton(s("Tutup", "Close")) {
-                showTab(DeckTab.CHAT)
-            })
         }
 
         /**
@@ -7287,19 +7598,35 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             titleRow.addView(
-                smallButton(s("← Daftar", "← Rooms")) { backToList() }
+                menuToggleButton().apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        dp(40), dp(48)
+                    )
+                }
+            )
+            titleRow.addView(
+                // Arrow only: toggle + back + title + Panel
+                // must fit 320dp at large font; the full
+                // meaning stays in the content description.
+                smallButton("←") { backToList() }
                     .apply {
+                        setTextSize(
+                            android.util.TypedValue
+                                .COMPLEX_UNIT_DIP, 17f
+                        )
+                        minWidth = dp(40)
+                        minimumWidth = dp(40)
+                        setPadding(dp(2), dp(2), dp(2), dp(2))
                         contentDescription =
                             s("← Daftar room", "← Room list")
                         layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { marginEnd = dp(8) }
+                            dp(40), dp(48)
+                        ).apply { marginEnd = dp(4) }
                     }
             )
             titleRow.addView(
                 wrapLabel(
-                    room.displayTitle(), size = 20f,
+                    room.displayTitle(), size = 18f,
                     bold = true, color = ink
                 ).apply {
                     layoutParams = LinearLayout.LayoutParams(
@@ -10609,27 +10936,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         /**
-         * Download = pick where it goes (SAF CreateDocument
-         * popup, desktop save-dialog parity). Bytes are already
-         * fetched+verified in the preview cache, so the picker
-         * is the only step left: cancel saves nothing, success
-         * toasts the ACTUAL chosen name + chosen folder (see
-         * onAttachmentSaveResult). Never a silent write to the
-         * download folder the user did not choose.
+         * Download = save straight to the download folder
+         * (Gallery/Downloads by kind, custom folder when set),
+         * one tap, no location picker. Bytes are already
+         * fetched+verified in the preview cache; the saved
+         * banner names the actual file + folder with
+         * Open/Share (see onDownloadSaved). Never overwrites:
+         * saveDownloadStream uniquifies the name.
          */
-        private fun chooseAttachmentSaveLocation(
+        private fun saveAttachmentDirect(
             meta: RoomMediaMeta,
             file: File
         ) {
-            if (pendingAttachmentPath.isNotEmpty()) {
-                toast(
-                    s(
-                        "Pemilih lokasi untuk $pendingAttachmentName masih terbuka. Selesaikan atau batalkan dulu.",
-                        "The location picker for $pendingAttachmentName is still open. Finish or cancel it first."
-                    )
-                )
-                return
-            }
             if (!file.exists() || file.length() <= 0) {
                 announce(
                     s(
@@ -10640,24 +10958,28 @@ class MainActivity : AppCompatActivity() {
                 )
                 return
             }
-            pendingAttachmentName = meta.name
-            pendingAttachmentPath = file.absolutePath
-            pendingAttachmentMime =
-                effectiveMediaMime(meta.mime, meta.name)
-            persistPendingAttachmentSave()
-            try {
-                roomAttachmentSaveLauncher.launch(
-                    safeDownloadFileName(meta.name)
-                )
-            } catch (e: Exception) {
-                clearPendingAttachmentSave()
-                announce(
-                    s(
-                        "✗ Pemilih lokasi tidak bisa dibuka di HP ini — ${meta.name} tidak disimpan.",
-                        "✗ The location picker cannot be opened on this phone — ${meta.name} was not saved."
-                    ),
-                    error = true
-                )
+            if (!savingAttachments.add(file.absolutePath)) {
+                toast(s(
+                    "Sebentar, ${meta.name} sedang disimpan…",
+                    "One moment, ${meta.name} is being saved…"
+                ))
+                return
+            }
+            val mime = effectiveMediaMime(meta.mime, meta.name)
+            toastDownloadStarted(meta.name, mime)
+            io.execute {
+                try {
+                    val saved = saveDownloadStream(meta.name, mime) {
+                        file.inputStream()
+                    }
+                    onDownloadSaved(saved)
+                } catch (e: Exception) {
+                    onDownloadFailed(e, meta.name, mime) {
+                        saveAttachmentDirect(meta, file)
+                    }
+                } finally {
+                    savingAttachments.remove(file.absolutePath)
+                }
             }
         }
 
@@ -10815,12 +11137,9 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
                 .setPositiveButton(
-                    s(
-                        "Unduh — pilih lokasi",
-                        "Download — choose location"
-                    )
+                    s("Unduh", "Download")
                 ) { _, _ ->
-                    chooseAttachmentSaveLocation(meta, file)
+                    saveAttachmentDirect(meta, file)
                 }
                 .setNeutralButton(
                     s("Buka di aplikasi lain", "Open in another app")
@@ -11141,8 +11460,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             // View popup first (desktop parity), then Open in
-            // another app, then Download via the location
-            // picker — the preview cache alone is not a download.
+            // another app, then Save straight to the download
+            // folder — the preview cache alone is not a download.
             container.addView(
                 fullButton(
                     s(
@@ -11162,19 +11481,19 @@ class MainActivity : AppCompatActivity() {
             container.addView(
                 fullButton(
                     s(
-                        "Simpan ${meta.name} ke folder pilihan…",
-                        "Download ${meta.name} to a folder you choose…"
+                        "Simpan ${meta.name}",
+                        "Save ${meta.name}"
                     )
-                ) { chooseAttachmentSaveLocation(meta, file) }
+                ) { saveAttachmentDirect(meta, file) }
             )
         }
 
         /**
          * Fetch attachment bytes into the preview cache, then
          * show the card. With [saveAfter] (the Download button)
-         * the location picker opens right after the verified
-         * fetch — "Unduh" must never mean "quietly cached, tap
-         * Save again", and cancelling the picker saves nothing.
+         * the file saves straight to the download folder right
+         * after the verified fetch — "Unduh" must never mean
+         * "quietly cached, tap Save again".
          * Fetching goes through postRpcRaw, which refuses while
          * the VPN route is blocked (fail-closed).
          */
@@ -11222,7 +11541,7 @@ class MainActivity : AppCompatActivity() {
                         ) {
                             showMediaFile(meta, cached, container)
                             if (saveAfter) {
-                                chooseAttachmentSaveLocation(
+                                saveAttachmentDirect(
                                     meta, cached
                                 )
                             }
@@ -11350,8 +11669,8 @@ class MainActivity : AppCompatActivity() {
                     }
                     // A tapped Download whose card left the
                     // window mid-fetch still completes honestly:
-                    // failure announces, success opens the
-                    // location picker — never silent nothing.
+                    // failure announces, success saves and shows
+                    // the banner — never silent nothing.
                     if (failText != null) {
                         if (saveAfter) {
                             // A tapped Download that fails is
@@ -11368,10 +11687,7 @@ class MainActivity : AppCompatActivity() {
                                     downloadDisplayLabel(
                                         meta.name, mime
                                     ),
-                                    s(
-                                        "folder yang kamu pilih",
-                                        "the folder you chose"
-                                    ),
+                                    intendedDownloadLocation(mime),
                                     failText
                                 )
                         }
@@ -11398,7 +11714,7 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         showMediaFile(meta, target, container)
                         if (saveAfter) {
-                            chooseAttachmentSaveLocation(
+                            saveAttachmentDirect(
                                 meta, target
                             )
                         }
@@ -11449,7 +11765,7 @@ class MainActivity : AppCompatActivity() {
             // explicit View/Download buttons below. Cached ->
             // viewer popup; generic file not fetched yet ->
             // fetch for preview only (saving stays the Unduh
-            // button's job, with its location picker).
+            // button's job).
             val cachedNow = file.exists() && file.length() > 0 &&
                 (meta.size <= 0 || file.length() == meta.size)
             if (cachedNow || plan == MediaRenderPlan.FILE) {
@@ -11493,8 +11809,8 @@ class MainActivity : AppCompatActivity() {
                 // Generic files (zip, pdf, ...) are not pulled
                 // down just to render the stream. Tapping the
                 // card header fetches for preview; the Download
-                // button fetches, then opens the location
-                // picker (cancel saves nothing); then Open/View
+                // button fetches, then saves straight to the
+                // download folder; then Open/View
                 // appear. Images/videos/audio/text still preview
                 // automatically — including a PNG that arrived
                 // as kind "file".
@@ -11513,14 +11829,14 @@ class MainActivity : AppCompatActivity() {
                 container.addView(
                     fullButton(
                         s(
-                            "Unduh ${meta.name} ke folder pilihan…",
-                            "Download ${meta.name} to a folder you choose…"
+                            "Unduh ${meta.name}",
+                            "Download ${meta.name}"
                         )
                     ) {
                         toast(
                             s(
-                                "Mengunduh ${meta.name}… sesudah itu pilih lokasi simpannya.",
-                                "Downloading ${meta.name}… then choose where to save it."
+                                "Mengunduh ${meta.name}…",
+                                "Downloading ${meta.name}…"
                             )
                         )
                         container.removeAllViews()
@@ -13652,19 +13968,20 @@ class MainActivity : AppCompatActivity() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(canvas)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(dp(12), dp(6), dp(12), dp(8))
         }
         val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        hubTitleText = label("", 24f, bold = true).apply {
+        hubTitleText = label("", 20f, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
             )
             isSingleLine = false
             ellipsize = null
         }
+        titleRow.addView(menuToggleButton())
         titleRow.addView(hubTitleText)
         hubSortButton = smallButton("") { hubSortDialog() }.apply {
             textSize = 13f
@@ -13677,47 +13994,9 @@ class MainActivity : AppCompatActivity() {
         }
         titleRow.addView(hubSortButton)
         content.addView(titleRow)
-        // No-VPN/proxy mode card, pinned at the top of
-        // Accounts (outside the scrolling list, always
-        // visible on this tab; a compact twin lives on the
-        // main Chat tab). Text wraps fully at large font
-        // scales instead of clipping.
-        val noVpnCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundedBg(card, 14, hairline)
-            setPadding(dp(12), dp(6), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        noVpnSwitch = SwitchCompat(this).apply {
-            text = s(
-                "Mode tanpa VPN/proxy",
-                "No VPN/proxy mode"
-            )
-            textSize = 16f
-            setTextColor(ink)
-            setTypeface(typeface, Typeface.BOLD)
-            minHeight = dp(52)
-            isSingleLine = false
-            ellipsize = null
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            setOnCheckedChangeListener { _, checked ->
-                onNoVpnToggleChanged(checked)
-            }
-        }
-        noVpnCard.addView(noVpnSwitch)
-        noVpnDesc = label("", 13f, color = inkSecondary).apply {
-            isSingleLine = false
-            ellipsize = null
-        }
-        noVpnCard.addView(noVpnDesc)
-        content.addView(noVpnCard)
-        syncNoVpnToggle()
+        // No pinned no-VPN card here anymore: the toggle
+        // lives in Privacy + the route-indicator dialog,
+        // so the account list starts right under the title.
         multiProfileNote = label(
             s(
                 "WebView di HP ini tidak mendukung profil " +
@@ -14102,13 +14381,23 @@ class MainActivity : AppCompatActivity() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(canvas)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(dp(12), dp(6), dp(12), dp(8))
         }
-        projectsTitleText = label("", 24f, bold = true).apply {
+        projectsTitleText = label("", 20f, bold = true).apply {
             isSingleLine = false
             ellipsize = null
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
         }
-        content.addView(projectsTitleText)
+        content.addView(
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(menuToggleButton())
+                addView(projectsTitleText)
+            }
+        )
         content.addView(
             label(
                 s(
@@ -14119,11 +14408,11 @@ class MainActivity : AppCompatActivity() {
                         "grouped by project. Open one and it " +
                         "loads in the right account."
                 ),
-                14f, color = inkSecondary
+                13f, color = inkSecondary
             ).apply {
                 isSingleLine = false
                 ellipsize = null
-                setPadding(0, dp(2), 0, dp(4))
+                setPadding(0, dp(1), 0, dp(2))
             }
         )
         content.addView(buildTrackingBanner().apply {
@@ -17415,62 +17704,14 @@ class MainActivity : AppCompatActivity() {
         if (vpnState.blocked) return
         val host = web.url?.let { Uri.parse(it).host } ?: return
         if (!isInAppHost(host)) return
-        val script = """
-            (function(){try{
-              var stop=false,allow=false,deny=false,waiting=false;
-              var els=document.querySelectorAll(
-                'button,[role="button"]');
-              for(var i=0;i<els.length&&i<300;i++){
-                var el=els[i];
-                if(el.offsetParent===null&&
-                   el.getClientRects().length===0)continue;
-                // Kartu yang sudah ditangani tinggal di
-                // transkrip dengan tombol disabled: itu
-                // riwayat, bukan prompt hidup.
-                if(el.disabled)continue;
-                if(el.getAttribute('aria-disabled')==='true')
-                  continue;
-                var tx=((el.innerText||el.textContent||'')+' '+
-                  (el.getAttribute('aria-label')||''))
-                  .trim().toLowerCase();
-                if(tx==='stop'||tx==='stop generating'||
-                   tx==='berhenti'||tx==='hentikan'||
-                   tx.indexOf('stop generating')>=0||
-                   tx.indexOf('stop response')>=0)stop=true;
-                if(tx==='allow'||tx==='allow once'||
-                   tx==='always allow'||tx==='approve'||
-                   tx==='izinkan'||tx==='setujui')allow=true;
-                if(tx==='deny'||tx==='reject'||tx==='tolak'||
-                   tx==='decline')deny=true;
-              }
-              if(!allow||!deny){
-                // Frasa hanya di dialog/alert, bukan seluruh
-                // transkrip: teks kartu lama / obrolan tentang
-                // persetujuan bukan prompt hidup (paritas
-                // radar desktop).
-                var dialogs=document.querySelectorAll(
-                  '[role="dialog"],[role="alertdialog"],'+
-                  '[role="alert"]');
-                for(var d=0;d<dialogs.length&&d<20;d++){
-                  var dlg=dialogs[d];
-                  if(dlg.offsetParent===null&&
-                     dlg.getClientRects().length===0)continue;
-                  var body=(dlg.innerText||'')
-                    .slice(0,2000).toLowerCase();
-                  if(body.indexOf('waiting for approval')>=0||
-                     body.indexOf('menunggu persetujuan')>=0){
-                    waiting=true;break;
-                  }
-                }
-              }
-              var composer=!!document.querySelector(
-                'textarea,[contenteditable="true"]');
-              var len=document.body?
-                (document.body.innerText||'').length:0;
-              return [stop?1:0,((allow&&deny)||waiting)?1:0,
-                composer?1:0,len].join(',');
-            }catch(e){return ''}})()
-        """.trimIndent()
+        // Low-end budget (Galaxy A50 class): this runs every
+        // 15s per awake account. The cheap pass reads
+        // textContent only; innerText + computed-style checks
+        // run only for label candidates, so hidden text and
+        // aria labels normalize exactly like the desktop
+        // radar (src-tauri/src/radar.rs label()/visible())
+        // without laying out the whole transcript.
+        val script = RADAR_PROBE_SCRIPT
         web.evaluateJavascript(script) { raw ->
             val parts = raw?.trim('"')?.split(",")
                 ?: return@evaluateJavascript
@@ -18008,10 +18249,12 @@ class MainActivity : AppCompatActivity() {
 
 
     /**
-     * Tekan lama foto/video/file di halaman Muse -> menu Simpan /
-     * Simpan & bagikan. Tanpa ini user awam tidak punya cara
-     * menyimpan media/file yang tidak punya tombol download
-     * (menu download kartu file bisa tidak muncul di WebView).
+     * Tekan lama foto/video/file di halaman Muse -> langsung
+     * tersimpan (satu gerakan, tanpa menu/dialog). Tanpa ini
+     * user awam tidak punya cara menyimpan media/file yang
+     * tidak punya tombol download (menu download kartu file
+     * bisa tidak muncul di WebView). Bagikan/Buka ada di
+     * banner sesudah tersimpan.
      */
     // Touch listener only records coordinates for the long-press
     // probe and never consumes the event (returns false), so
@@ -18035,56 +18278,59 @@ class MainActivity : AppCompatActivity() {
                 val density = resources.displayMetrics.density
                 val cssX = (lastTouchX / density).toInt()
                 val cssY = (lastTouchY / density).toInt()
-                web.evaluateJavascript(
-                    """
-                    (function() {
-                      var el = document.elementFromPoint($cssX, $cssY);
-                      if (!el) return;
-                      function mediaUrl(node) {
-                        if (!node || !node.querySelector) return '';
-                        var m = node.querySelector(
-                          'img[src],video[src],video source[src]');
-                        return m ? (m.currentSrc || m.src || '') : '';
-                      }
-                      var url = '';
-                      var name = '';
-                      var a = el.closest ? el.closest('a[href]') : null;
-                      if (a && a.href) {
-                        url = a.href;
-                        name = a.download || '';
-                      }
-                      if (!url && (el.tagName === 'IMG' ||
-                          el.tagName === 'VIDEO')) {
-                        url = el.currentSrc || el.src || '';
-                      }
-                      if (!url) {
-                        var card = el.closest
-                          ? el.closest(
-                              'button,[role=button],li,article')
-                          : null;
-                        if (card) {
-                          var inner = card.querySelector('a[href]');
-                          if (inner && inner.href) {
-                            url = inner.href;
-                            name = inner.download || '';
-                          } else {
-                            url = mediaUrl(card);
-                          }
-                        }
-                      }
-                      if (url) {
-                        try {
-                          MuseDeckDownload.menu(url, name);
-                        } catch (e) {}
-                      }
-                    })();
-                    """.trimIndent(), null
-                )
+                val script = LONG_PRESS_PROBE_SCRIPT
+                    .replace("__X__", cssX.toString())
+                    .replace("__Y__", cssY.toString())
+                // The result returns ONLY through this native
+                // callback, bound to this account's WebView:
+                // there is no page-callable save bridge and no
+                // arm window for a page script to steal. A
+                // result arriving after the account's WebView
+                // was replaced/destroyed is dropped.
+                web.evaluateJavascript(script) { raw ->
+                    if (isFinishing || isDestroyed) return@evaluateJavascript
+                    if (webViews[accountId] !== web) {
+                        return@evaluateJavascript
+                    }
+                    val decoded = try {
+                        org.json.JSONObject(
+                            "{\"v\":" + (raw ?: "null") + "}"
+                        ).optString("v")
+                    } catch (e: Exception) {
+                        ""
+                    }
+                    val parts = decoded.split("\n")
+                    if (parts.size != 3) return@evaluateJavascript
+                    val (foundUrl, foundName, kind) = parts
+                    if (foundUrl.length > 4096 ||
+                        foundName.length > 255 ||
+                        foundName.any { it.isISOControl() }
+                    ) return@evaluateJavascript
+                    if (!foundUrl.startsWith("blob:") &&
+                        !foundUrl.startsWith("data:") &&
+                        !foundUrl.startsWith("http://") &&
+                        !foundUrl.startsWith("https://")
+                    ) return@evaluateJavascript
+                    // Anchor/card results must name a file;
+                    // media under the finger may be an
+                    // extensionless CDN URL. Ordinary page
+                    // links are never saved by a long-press.
+                    if (kind != "media" &&
+                        !foundUrl.startsWith("blob:") &&
+                        !foundUrl.startsWith("data:") &&
+                        foundName.isBlank() &&
+                        !isDownloadableFileUrl(foundUrl)
+                    ) return@evaluateJavascript
+                    if (foundName.isNotBlank()) {
+                        pendingDownloadNames[foundUrl] = foundName
+                    }
+                    startMediaDownload(accountId, foundUrl)
+                }
                 // Never swallow the long-press: the probe is
                 // async, and plain text under the finger must
                 // still get its selection handles. When the
-                // probe does find a file, the menu dialog
-                // takes focus over any selection started.
+                // probe does find a file it saves straight
+                // away and says so (banner/toast).
                 return@setOnLongClickListener false
             }
             val isMedia = hit.type == WebView.HitTestResult.IMAGE_TYPE ||
@@ -18107,7 +18353,7 @@ class MainActivity : AppCompatActivity() {
                 url.contains("/download") ||
                 hit.type != WebView.HitTestResult.SRC_ANCHOR_TYPE
             if (!looksFile) return@setOnLongClickListener false
-            mediaSaveDialog(accountId, url)
+            startMediaDownload(accountId, url)
             true
         }
     }
@@ -18163,36 +18409,141 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    private fun mediaSaveDialog(accountId: String, url: String) {
-        val choices = listOf(
-            s("Simpan ke HP", "Save to phone"),
-            s("Simpan lalu bagikan…", "Save, then share…")
-        )
-        choiceDialog(
-            title = s("File ini", "This file"),
-            message = s(
-                "Foto tersimpan ke Galeri (Pictures/Muse Deck), " +
-                    "video ke Galeri (Movies/Muse Deck), file lain " +
-                    "ke Downloads — atau folder custom pilihanmu " +
-                    "bila diatur. Bagikan membuka pilihan aplikasi " +
-                    "(Drive, WhatsApp, dll) sesudah file tersimpan.",
-                "Photos are saved to the Gallery " +
-                    "(Pictures/Muse Deck), videos to the Gallery " +
-                    "(Movies/Muse Deck), other files to Downloads " +
-                    "— or your custom folder when one is set. " +
-                    "Share opens the app picker (Drive, WhatsApp, " +
-                    "…) once the file is saved."
-            ),
-            choices = choices,
-            negativeLabel = s("Batal", "Cancel")
-        ) { which ->
-            startMediaDownload(accountId, url, share = which == 1)
+    /**
+     * "Tersimpan" banner with Open/Share right there (a Toast
+     * cannot be tapped, and sending the user to Settings >
+     * Downloads to find the file they just saved was the
+     * ribet part). Compact TOP overlay below the header:
+     * the old bottom banner covered the composer and the
+     * bottom nav for its whole lifetime, and the keyboard
+     * pushed it over the composer too. Top is keyboard-safe
+     * and never covers typing or navigation. Replaces any
+     * previous banner, auto-dismisses; the file also stays
+     * in Downloads & folder + the notification.
+     */
+    private fun showDownloadSavedBanner(saved: SavedDownload) {
+        val frame = rootFrame
+        if (frame == null || isFinishing || isDestroyed) {
+            toast(
+                downloadOutcomeMessage(
+                    true, saved.fileName, saved.location, null,
+                    uiLang == UiLanguage.INDONESIAN
+                )
+            )
+            return
         }
+        downloadBanner?.let { frame.removeView(it) }
+        val generation = ++downloadBannerGeneration
+        pendingSavedBanner = saved
+        pendingSavedBannerUntilMs =
+            System.currentTimeMillis() + 8_000L
+        fun dismiss() {
+            if (generation != downloadBannerGeneration) return
+            downloadBanner?.let { frame.removeView(it) }
+            downloadBanner = null
+            if (pendingSavedBanner === saved) {
+                pendingSavedBanner = null
+            }
+        }
+        val message = downloadOutcomeMessage(
+            true, saved.fileName, saved.location, null,
+            uiLang == UiLanguage.INDONESIAN
+        )
+        fun action(label: String, run: () -> Unit) = Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(accent)
+            background = roundedBg(fillControl, 10)
+            minHeight = dp(48)
+            setPadding(dp(10), 0, dp(10), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(8) }
+            setOnClickListener { dismiss(); run() }
+        }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(card, 14, hairline)
+            setPadding(dp(12), dp(8), dp(6), dp(6))
+            elevation = dp(6).toFloat()
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            ).apply {
+                leftMargin = dp(10); rightMargin = dp(10)
+                // Below the 48dp header, clear of the
+                // composer/nav/keyboard at the bottom.
+                topMargin = dp(56)
+            }
+            addView(label(message, 14f).apply {
+                isSingleLine = false
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL or Gravity.END
+                addView(action(s("Buka", "Open")) {
+                    openDownload(saved.uri, saved.mime)
+                })
+                addView(action(s("Bagikan", "Share")) {
+                    shareDownload(
+                        saved.uri, saved.mime, saved.fileName
+                    )
+                })
+                addView(Button(this@MainActivity).apply {
+                    text = "✕"
+                    isAllCaps = false
+                    setTextColor(inkSecondary)
+                    background = null
+                    minWidth = dp(48); minHeight = dp(48)
+                    contentDescription =
+                        s("Tutup pemberitahuan", "Dismiss")
+                    setOnClickListener { dismiss() }
+                })
+            })
+        }
+        downloadBanner = bar
+        frame.addView(bar)
+        bar.announceForAccessibility(message)
+        mainHandler.postDelayed({ dismiss() }, 8_000L)
     }
 
     private fun startMediaDownload(
         accountId: String, url: String, share: Boolean = false
     ) {
+        // Dedupe one gesture firing twice (hit-test + probe,
+        // double long-press): the same account+file inside a
+        // short window saves once, and the suppressed repeat
+        // is announced -- never a silent drop. A deliberate
+        // re-save after the window works again. Recording
+        // happens only once a download actually starts, so a
+        // fail-closed hold does not burn the window.
+        val dedupeKey = "$accountId\n$share\n$url"
+        val nowMs = System.currentTimeMillis()
+        val lastMs = recentMediaDownloads[dedupeKey]
+        if (lastMs != null && nowMs - lastMs < 4_000L) {
+            toast(s(
+                "File ini baru saja disimpan — tidak disimpan " +
+                    "dua kali.",
+                "This file was just saved — not saving it twice."
+            ))
+            return
+        }
+        fun recordStart() {
+            if (recentMediaDownloads.size > 64) {
+                val stale = recentMediaDownloads.entries
+                    .iterator()
+                while (stale.hasNext()) {
+                    if (nowMs - stale.next().value >= 4_000L) {
+                        stale.remove()
+                    }
+                }
+            }
+            recentMediaDownloads[dedupeKey] = nowMs
+        }
         // Nama dari klik download terakhir untuk URL yang sama
         // menang atas tebakan URL (blob zip tidak punya nama).
         val suggested = pendingDownloadNames[url]
@@ -18200,10 +18551,14 @@ class MainActivity : AppCompatActivity() {
         val extMime = splitDownloadName(suggested).second
             ?.let { extToMime(it) }
         when {
-            url.startsWith("blob:") ->
+            url.startsWith("blob:") -> {
+                recordStart()
                 startBlobDownload(accountId, url, suggested, extMime, share)
-            url.startsWith("data:") ->
+            }
+            url.startsWith("data:") -> {
+                recordStart()
                 startDataDownload(url, suggested, extMime, share)
+            }
             url.startsWith("http://") || url.startsWith("https://") -> {
                 if (routeTrafficBlocked()) {
                     val label = downloadDisplayLabel(suggested, null)
@@ -18215,6 +18570,7 @@ class MainActivity : AppCompatActivity() {
                     ))
                     return
                 }
+                recordStart()
                 startHttpDownload(
                     accountId, url,
                     (webViews[accountId] ?: popupWebView
@@ -18326,7 +18682,7 @@ class MainActivity : AppCompatActivity() {
         // Blob downloads: bytes staged at click time by the owning
         // frame, saved only when the download listener claims them.
         // Never in the auth popup: an identity-provider page must
-        // not reach the download bridge (stage/menu/name) at all.
+        // not reach the download bridge (stage/save/name) at all.
         if (!isPopup) {
             web.addJavascriptInterface(
                 BlobDownloadBridge(accountId), "MuseDeckDownload"
@@ -19303,7 +19659,7 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Tour pertama: UI utama dibangun dulu, lalu kartu tour
-     * melayang di bawah dan menunjuk elemen NYATA (chip rute,
+     * melayang di bawah dan menunjuk elemen NYATA (indikator rute,
      * layar Akun, + Tambah akun, chip keputusan, tab Project,
      * Setelan untuk room/Supabase, daftar Akun untuk sisa
      * token, switch VPN di Privasi, Setelan). Tab berpindah
@@ -19334,11 +19690,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Papan pengumuman v0.5.4: dipaksa tampil tiap aplikasi
+     * Papan pengumuman v0.5.5: dipaksa tampil tiap aplikasi
      * dibuka, tanpa penanda "sudah dilihat" tersimpan. Menutup
      * (tombol Tutup / Back / ketuk luar) hanya menyembunyikan
      * untuk sesi ini; launch berikutnya tampil lagi, dan tombol
-     * kecil ✨ di header Chat membukanya lagi kapan saja. Isi
+     * ⋮ di header Chat membukanya lagi kapan saja. Isi
      * mengikuti bahasa tampilan aplikasi (AnnouncementBoard.kt).
      * Tour "Yang baru" sekali-tampil menunggu papan ditutup.
      */
@@ -19357,8 +19713,8 @@ class MainActivity : AppCompatActivity() {
         container.addView(
             label(
                 s(
-                    "Unduhan (file apa pun, termasuk .zip), halaman Space, dan panggilan suara sudah beres; keep-alive dan ekspor/impor sesi terenkripsi itu baru; dan panduan tidak lagi menutupi yang ditunjuknya. Semua dari v0.5.3 tetap ada di bawah ini — termasuk auto-approve ALL secara bawaan (DWYOR).",
-                    "Downloads (any file, .zip included), Space pages and voice calls are fixed; keep-alive and encrypted session export/import are new; and the tour no longer covers what it points at. Everything from v0.5.3 is still below — including auto-approve ALL by default (DWYOR)."
+                    "Unduhan Android sekarang tersimpan satu ketuk, chat Android bersih layar penuh, dan aplikasi lebih ringan di HP kelas bawah. Semua dari v0.5.4 tetap ada di bawah ini — unduhan file apa pun, halaman Space, panggilan suara, keep-alive, file sesi terenkripsi, dan auto-approve ALL secara bawaan (DWYOR).",
+                    "Android downloads now save in one tap, Android chat is clean and full-screen, and the app is lighter on low-end phones. Everything from v0.5.4 is still below — downloads for any file, Space pages, voice calls, keep-alive, encrypted session files, and auto-approve ALL by default (DWYOR)."
                 ),
                 15f, color = inkSecondary
             )
@@ -19398,13 +19754,13 @@ class MainActivity : AppCompatActivity() {
             label(
                 s(
                     "Papan ini tampil tiap kamu membuka Muse Deck " +
-                        "v0.5.4. Menutupnya hanya menyembunyikan " +
+                        "v0.5.5. Menutupnya hanya menyembunyikan " +
                         "untuk sekarang — buka lagi kapan saja " +
-                        "lewat tombol ✨ di atas tab Chat.",
+                        "lewat menu ⋮ di atas tab Chat.",
                     "This board shows every time you open Muse " +
-                        "Deck v0.5.4. Closing it only hides it " +
+                        "Deck v0.5.5. Closing it only hides it " +
                         "for now — reopen it any time with the " +
-                        "✨ button above the Chat tab."
+                        "⋮ menu above the Chat tab."
                 ),
                 13f, color = inkSecondary
             ).apply { setPadding(0, dp(14), 0, 0) }
@@ -19412,8 +19768,8 @@ class MainActivity : AppCompatActivity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle(
                 s(
-                    "Selamat datang di Muse Deck v0.5.4",
-                    "Welcome to Muse Deck v0.5.4"
+                    "Selamat datang di Muse Deck v0.5.5",
+                    "Welcome to Muse Deck v0.5.5"
                 )
             )
             .setView(ScrollView(this).apply { addView(container) })
@@ -19478,31 +19834,50 @@ class MainActivity : AppCompatActivity() {
     private fun whatsNewSteps(): List<TourStep> = listOf(
         TourStep(
             s(
-                "Yang baru: navigasi bawah",
-                "What's new: bottom navigation"
+                "Yang baru: chat layar penuh, bersih",
+                "What's new: clean full-screen chat"
             ),
             s(
-                "Menu ☰ diganti bar bawah: Chat, Akun, " +
-                    "Project, Room, Privasi, Setelan — badge " +
-                    "menunjukkan jumlah akun dan projectmu. " +
-                    "Di atas chat selalu ada chip rute (yang " +
-                    "dilingkari biru): timezone, bahasa " +
-                    "halaman, dan bukti IP. Hijau hanya bila " +
-                    "IP terbukti berganti lewat VPN. " +
-                    "Baru juga: ekspor/impor file sesi " +
-                    "terenkripsi dari menu akun (langkah " +
-                    "terakhir tour ini).",
-                "The ☰ menu is replaced by a bottom bar: Chat, " +
-                    "Accounts, Projects, Room, Privacy, " +
-                    "Settings — badges show how many accounts " +
-                    "and projects you have. Above the chat " +
-                    "there is always a route chip (circled in " +
-                    "blue): timezone, page language, and IP " +
-                    "proof. Green only when the IP is proven " +
-                    "changed via the VPN. Also new: encrypted " +
-                    "session-file export/import from the " +
-                    "account menu (the last step of this " +
-                    "tour)."
+                "Chat sekarang layar penuh dan bersih: header " +
+                    "satu baris ramping, indikator rute kecil " +
+                    "yang dilingkari biru (● VPN hijau hanya " +
+                    "bila IP terbukti berganti; ● IP asli / " +
+                    "● Diblokir tetap peringatan jelas), dan " +
+                    "bar bawah 6 tab yang sembunyi sendiri " +
+                    "saat kamu scroll atau mengetik. " +
+                    "Munculkan lagi lewat tombol ☰ di header " +
+                    "(ada di semua tab), atau scroll ke atas. " +
+                    "Aksi lain (maju, beranda, unduhan, yang " +
+                    "baru) pindah ke menu ⋮. Baru juga: " +
+                    "ekspor/impor file sesi terenkripsi dari " +
+                    "menu akun (langkah terakhir tour ini). " +
+                    "Baru di v0.5.5: unduhan tersimpan satu " +
+                    "ketuk — tekan lama foto/video/file atau " +
+                    "ketuk Download dan file langsung masuk " +
+                    "Galeri/Unduhan, banner di atas memberi " +
+                    "Buka/Bagikan tanpa menutupi kotak tulis; " +
+                    "dan aplikasi lebih ringan di HP kelas " +
+                    "bawah.",
+                "Chat is now clean and full-screen: a slim " +
+                    "one-line header, a small route indicator " +
+                    "circled in blue (green ● VPN only when " +
+                    "the IP is proven changed; ● Real IP / " +
+                    "● Blocked stay clear warnings), and the " +
+                    "6-tab bottom bar hides itself while you " +
+                    "scroll or type. Bring it back with " +
+                    "the ☰ button in the header (on every tab) " +
+                    "or by scrolling up. Other " +
+                    "actions (forward, home, downloads, " +
+                    "what's new) moved into the ⋮ menu. Also " +
+                    "new: encrypted session-file export/import " +
+                    "from the account menu (the last step of " +
+                    "this tour). New in v0.5.5: downloads " +
+                    "save in one tap — long-press a " +
+                    "photo/video/file or tap Download and it " +
+                    "lands straight in Gallery/Downloads, " +
+                    "with Open/Share in a top banner that " +
+                    "never covers the composer; and the app " +
+                    "is lighter on low-end phones."
             )
         ),
         TourStep(
@@ -19511,18 +19886,20 @@ class MainActivity : AppCompatActivity() {
                 "What's new: no VPN/proxy mode"
             ),
             s(
-                "Baris ringkas yang dilingkari biru di bawah " +
-                    "chip rute ini (kartu kembarnya ada di " +
-                    "tab Akun): nyalakan untuk memakai Muse " +
+                "Ketuk indikator rute yang dilingkari biru " +
+                    "ini (atau buka tab Privasi): di sana ada " +
+                    "switch mode tanpa VPN/proxy. Nyalakan " +
+                    "untuk memakai Muse " +
                     "langsung dengan koneksi biasa, tanpa " +
                     "VPN/proxy — sesudah peringatan, karena " +
                     "IP aslimu jadi terlihat. Matikan lagi " +
                     "untuk menyambungkan profil VPN " +
                     "sebelumnya. Selama VPN diinginkan, " +
                     "fail-closed tetap selalu nyala.",
-                "The compact row circled in blue under the " +
-                    "route chip (its twin card is in the " +
-                    "Accounts tab): turn it on to use Muse " +
+                "Tap this route indicator circled in blue " +
+                    "(or open the Privacy tab): the no " +
+                    "VPN/proxy mode switch lives there now. " +
+                    "Turn it on to use Muse " +
                     "right away on your plain connection, " +
                     "without VPN/proxy — after a warning, " +
                     "because your real IP becomes visible. " +
@@ -19799,37 +20176,42 @@ class MainActivity : AppCompatActivity() {
     private fun firstRunTourSteps(): List<TourStep> = listOf(
         TourStep(
             s(
-                "1. Chat + chip rute + navigasi bawah",
-                "1. Chat + route chip + bottom navigation"
+                "1. Chat layar penuh + indikator rute",
+                "1. Full-screen chat + route indicator"
             ),
             s(
-                "Selamat datang! Halaman Muse besar di tengah. " +
-                    "Chip rute yang dilingkari biru selalu " +
-                    "kelihatan di atas chat: timezone, bahasa " +
-                    "halaman, dan bukti IP. Tepat di bawahnya " +
-                    "ada switch mode tanpa VPN/proxy: " +
-                    "nyalakan (sesudah peringatan) untuk " +
-                    "koneksi langsung dengan IP asli " +
-                    "terlihat, matikan untuk menyambungkan " +
-                    "lagi profil VPN sebelumnya. Di bawah " +
-                    "ada 6 tab: " +
-                    "Chat, Akun, Project, Room, Privasi, " +
-                    "Setelan. Lonceng " +
-                    "🔔 di kanan atas menghitung akun yang " +
-                    "menunggu keputusanmu.",
-                "Welcome! The Muse page is big in the middle. " +
-                    "The blue-circled route chip is always " +
-                    "visible above the chat: timezone, page " +
-                    "language, and IP proof. Right under it " +
-                    "is the no VPN/proxy mode switch: turn " +
-                    "it on (after a warning) for a direct " +
-                    "connection with your real IP visible, " +
-                    "off to reconnect your previous VPN " +
-                    "profile. Below are 6 tabs: " +
-                    "Chat, Accounts, Projects, Room, Privacy, " +
-                    "Settings. " +
-                    "The 🔔 bell at the top right counts " +
-                    "accounts waiting for your decision."
+                "Selamat datang! Chat layar penuh, header " +
+                    "satu baris ramping di atas. Indikator " +
+                    "rute kecil yang dilingkari biru selalu " +
+                    "kelihatan: ● VPN hijau hanya bila IP " +
+                    "terbukti berganti, ● IP asli / " +
+                    "● Diblokir adalah peringatan. Ketuk " +
+                    "indikator itu untuk detail rute + switch " +
+                    "mode tanpa VPN/proxy (juga ada di tab " +
+                    "Privasi). Di bawah ada 6 tab: Chat, " +
+                    "Akun, Project, Room, Privasi, Setelan — " +
+                    "bar itu sembunyi saat kamu scroll atau " +
+                    "mengetik; munculkan lagi lewat tombol ☰ " +
+                    "di header, atau scroll ke atas. Lonceng " +
+                    "🔔 menghitung akun yang menunggu " +
+                    "keputusanmu, dan ⋮ menampung maju, " +
+                    "beranda, unduhan, dan yang baru.",
+                "Welcome! Chat is full-screen with a slim " +
+                    "one-line header on top. The small route " +
+                    "indicator circled in blue is always " +
+                    "visible: green ● VPN only when the IP " +
+                    "is proven changed, ● Real IP / " +
+                    "● Blocked are warnings. Tap that " +
+                    "indicator for route details + the no " +
+                    "VPN/proxy mode switch (also in the " +
+                    "Privacy tab). Below are 6 tabs: Chat, " +
+                    "Accounts, Projects, Room, Privacy, " +
+                    "Settings — that bar hides while you " +
+                    "scroll or type; bring it back with " +
+                    "the ☰ button in the header, or " +
+                    "scrolling up. The 🔔 bell counts accounts " +
+                    "waiting for your decision, and ⋮ holds " +
+                    "forward, home, downloads, and what's new."
             )
         ),
         TourStep(
@@ -20265,6 +20647,9 @@ class MainActivity : AppCompatActivity() {
     )
 
     private fun showTourStep(step: Int) {
+        // The tour explains the bottom nav: never tour over a
+        // hidden nav (auto-hide is also paused while touring).
+        if (!bottomNavVisible) setBottomNavVisible(true)
         val overlay = tourOverlay ?: return
         val steps = tourSteps()
         tourGeneration++
@@ -20317,11 +20702,11 @@ class MainActivity : AppCompatActivity() {
         val targetView: View? = when (target) {
             TourTarget.CHAT_ROUTE -> {
                 showTab(DeckTab.CHAT)
-                routeChip
+                routeIndicator
             }
             TourTarget.CHAT_NO_VPN -> {
                 showTab(DeckTab.CHAT)
-                chatNoVpnRow
+                routeIndicator
             }
             TourTarget.ACCOUNTS_LIST -> {
                 openHub(HubFilter.ALL)
@@ -21534,34 +21919,6 @@ class MainActivity : AppCompatActivity() {
             return true
         }
 
-        /** Long-press probe found a file link under the finger
-         *  (button/div file cards have no hit-test URL): show the
-         *  same Save/Share menu as a long-pressed anchor. */
-        @JavascriptInterface
-        fun menu(url: String, fileName: String) {
-            if (isFinishing || isDestroyed) return
-            if (url.length > 4096 || fileName.length > 255) return
-            if (fileName.any { it.isISOControl() }) return
-            if (!url.startsWith("blob:") && !url.startsWith("data:") &&
-                !url.startsWith("http://") && !url.startsWith("https://")
-            ) return
-            // A page calling this directly must not pop dialogs
-            // for ordinary page links.
-            if (!url.startsWith("blob:") && !url.startsWith("data:") &&
-                fileName.isBlank() && !isDownloadableFileUrl(url)
-            ) return
-            // Rate-limit AFTER validation: junk calls must not
-            // burn the window a real long-press needs, and a
-            // page calling this directly must not stack dialogs.
-            val nowMs = System.currentTimeMillis()
-            if (nowMs - lastDownloadMenuMs < 2000) return
-            lastDownloadMenuMs = nowMs
-            if (fileName.isNotBlank() && fileName.length <= 255) {
-                pendingDownloadNames[url] = fileName
-            }
-            runOnUiThread { mediaSaveDialog(accountId, url) }
-        }
-
         // name() flood guard, per bridge (account): a page
         // calling it in a loop must not churn the name map.
         private var nameWindowStartMs = 0L
@@ -22110,12 +22467,7 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread {
             refreshFiles()
             if (currentTab == DeckTab.PRIVACY) refreshPrivacy()
-            toast(
-                downloadOutcomeMessage(
-                    true, saved.fileName, saved.location, null,
-                    uiLang == UiLanguage.INDONESIAN
-                )
-            )
+            showDownloadSavedBanner(saved)
             if (share) {
                 shareDownload(saved.uri, saved.mime, saved.fileName)
             }
@@ -24277,8 +24629,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Shared tap handler for both no-VPN toggles (Chat row and
-     * Accounts card): one confirm flow for going direct, one
+     * Shared tap handler for both no-VPN toggles (Privacy
+     * card and route-indicator dialog): one confirm flow for
+     * going direct, one
      * restore flow for turning it off. Programmatic sync does
      * not re-enter here because values that already match the
      * derived state are ignored.
@@ -24293,8 +24646,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Sync both no-VPN toggles (Chat row + Accounts card and
-     * its description) from the live VPN state. The toggles
+     * Sync both no-VPN toggles (Privacy card + route dialog,
+     * with descriptions) from the live VPN state. The toggles
      * are derived: VPN changes made anywhere else (Privacy
      * switch, overlay, tunnel drop, consent result) move
      * both. Either view may not exist yet during a shell
@@ -24339,11 +24692,14 @@ class MainActivity : AppCompatActivity() {
             )
         }
         noVpnDesc?.text = desc
+        routeDialogNoVpnDesc?.text = desc
         val description = s(
             "Mode tanpa VPN/proxy. $desc",
             "No VPN/proxy mode. $desc"
         )
-        for (toggle in listOf(noVpnSwitch, chatNoVpnSwitch)) {
+        for (toggle in listOf(
+            noVpnSwitch, routeDialogNoVpnSwitch
+        )) {
             if (toggle == null) continue
             if (toggle.isChecked != on) toggle.isChecked = on
             toggle.contentDescription = description
@@ -27790,7 +28146,7 @@ class MainActivity : AppCompatActivity() {
             VpnStatus.CONNECTED -> s("VPN terhubung", "VPN connected")
             VpnStatus.FAILED -> s("VPN gagal — trafik diblokir", "VPN failed — traffic blocked")
         }
-        updateRouteChip()
+        updateRouteIndicator()
         updateManageProfilesLabel()
         statusText.setTextColor(
             when (state.status) {
@@ -27822,8 +28178,18 @@ class MainActivity : AppCompatActivity() {
         // Kode negara rute pada baris Akun ikut segar saat
         // rute/isolasi berubah selagi layar Akun terbuka.
         if (currentTab == DeckTab.ACCOUNTS) refreshHub()
-        retryButton.visibility =
-            if (state.status == VpnStatus.FAILED) View.VISIBLE else View.GONE
+        // Entering a blocked route brings the nav back: the
+        // fail-closed warning and the Privacy door must never
+        // sit behind a hidden menu. Leaving blocked does not
+        // re-hide it; the user/scroll decides from there.
+        if (state.blocked && !wasRouteBlocked &&
+            !bottomNavVisible
+        ) {
+            setBottomNavVisible(true)
+        }
+        wasRouteBlocked = state.blocked
+        // No retry row over the chat: the blocked overlay
+        // below owns Try again / Turn VPN off full-screen.
 
         if (state.blocked) {
             blockedTitle.text = if (state.status == VpnStatus.CONNECTING) {
@@ -28040,6 +28406,156 @@ class MainActivity : AppCompatActivity() {
               document.addEventListener('click', onClick, true);
               document.addEventListener('click', onClick, false);
             })();
+        """
+
+        // Agent-radar probe (see probeAgentStatus). Label
+        // normalization mirrors desktop radar.rs: aria-label
+        // / title take precedence over text, whitespace
+        // collapses, and hidden text (textContent only, not
+        // innerText) or a hidden element never counts. The
+        // cheap textContent pass only nominates candidates;
+        // innerText/computed style confirm them, bounding
+        // layout cost on low-end phones.
+        private const val RADAR_PROBE_SCRIPT = """
+            (function(){try{
+              var stop=false,allow=false,deny=false,waiting=false;
+              function norm(raw){
+                return String(raw||'').trim().toLowerCase()
+                  .replace(/\s+/g,' ');
+              }
+              function label(el,confirm){
+                var aria=el.getAttribute&&
+                  (el.getAttribute('aria-label')||
+                   el.getAttribute('title'));
+                if(aria)return norm(aria);
+                if(confirm){
+                  // No textContent fallback: an all-hidden
+                  // label has innerText '' and must stay ''.
+                  return norm(typeof el.innerText==='string'
+                    ? el.innerText
+                    : (el.textContent||''));
+                }
+                return norm((el.textContent||'').slice(0,80));
+              }
+              function vis(el){
+                if(el.disabled)return false;
+                if(el.getAttribute&&
+                   el.getAttribute('aria-disabled')==='true')
+                  return false;
+                if(el.closest&&
+                   el.closest('[aria-hidden="true"]'))
+                  return false;
+                if(!el.getClientRects||
+                   !el.getClientRects().length)return false;
+                var style=getComputedStyle(el);
+                return style.display!=='none'&&
+                  style.visibility!=='hidden'&&
+                  Number(style.opacity)!==0;
+              }
+              function kind(tx){
+                if(tx==='stop'||tx==='berhenti'||
+                   tx==='hentikan'||
+                   tx.indexOf('stop generating')===0||
+                   tx.indexOf('stop response')===0)
+                  return 'stop';
+                if(tx==='allow'||tx==='allow once'||
+                   tx==='always allow'||tx==='approve'||
+                   tx==='izinkan'||tx==='setujui')
+                  return 'allow';
+                if(tx==='deny'||tx==='reject'||
+                   tx==='tolak'||tx==='decline')
+                  return 'deny';
+                return '';
+              }
+              var els=document.querySelectorAll(
+                'button,[role="button"]');
+              for(var i=0;i<els.length&&i<300;i++){
+                var el=els[i];
+                if(el.disabled)continue;
+                if(el.getAttribute&&
+                   el.getAttribute('aria-disabled')==='true')
+                  continue;
+                if(!kind(label(el,false)))continue;
+                var k=kind(label(el,true));
+                if(!k)continue;
+                if(!vis(el))continue;
+                if(k==='stop')stop=true;
+                if(k==='allow')allow=true;
+                if(k==='deny')deny=true;
+              }
+              if(!allow||!deny){
+                var dialogs=document.querySelectorAll(
+                  '[role="dialog"],[role="alertdialog"],'+
+                  '[role="alert"]');
+                for(var d=0;d<dialogs.length&&d<20;d++){
+                  var dlg=dialogs[d];
+                  var cheap=norm(
+                    (dlg.textContent||'').slice(0,2000));
+                  if(cheap.indexOf('waiting for approval')<0&&
+                     cheap.indexOf('menunggu persetujuan')<0)
+                    continue;
+                  var body=norm(
+                    (typeof dlg.innerText==='string'
+                      ? dlg.innerText
+                      : (dlg.textContent||''))
+                      .slice(0,2000));
+                  if(body.indexOf('waiting for approval')<0&&
+                     body.indexOf('menunggu persetujuan')<0)
+                    continue;
+                  if(!vis(dlg))continue;
+                  waiting=true;break;
+                }
+              }
+              var composer=!!document.querySelector(
+                'textarea,[contenteditable="true"]');
+              var len=document.body?
+                (document.body.textContent||'').length:0;
+              return [stop?1:0,((allow&&deny)||waiting)?1:0,
+                composer?1:0,len].join(',');
+            }catch(e){return ''}})()
+        """
+
+        // Long-press probe: resolve ONLY the finger target --
+        // media under the finger, its anchor, or a button /
+        // role=button card containing exactly one file. Plain
+        // text inside a container (article/li/div) that merely
+        // contains a file link elsewhere resolves nothing, so
+        // selecting text can never save an unrelated file.
+        // Returns "url\nname\nkind" or "" to the native
+        // evaluateJavascript callback; it never calls a
+        // page-visible bridge.
+        private const val LONG_PRESS_PROBE_SCRIPT = """
+            (function() {
+              var el = document.elementFromPoint(__X__, __Y__);
+              if (!el) return '';
+              if (el.tagName === 'IMG' ||
+                  el.tagName === 'VIDEO') {
+                var media = el.currentSrc || el.src || '';
+                return media ? media + '\n\nmedia' : '';
+              }
+              var a = el.closest ? el.closest('a[href]') : null;
+              if (a && a.href) {
+                return a.href + '\n' + (a.download || '') +
+                  '\nanchor';
+              }
+              var card = el.closest
+                ? el.closest('button,[role="button"]') : null;
+              if (!card || !card.querySelectorAll) return '';
+              var found = {};
+              var count = 0;
+              var nodes = card.querySelectorAll(
+                'a[href],img[src],video[src]');
+              for (var i = 0; i < nodes.length; i++) {
+                var n = nodes[i];
+                var u = n.href || n.currentSrc || n.src || '';
+                if (!u || found[u]) continue;
+                found[u] = n.download || '';
+                count++;
+              }
+              if (count !== 1) return '';
+              var only = Object.keys(found)[0];
+              return only + '\n' + found[only] + '\ncard';
+            })()
         """
 
         private const val HOME_URL = "https://muse.ai"

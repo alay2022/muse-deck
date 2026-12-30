@@ -200,7 +200,7 @@ for (const key of ["matchedAll", "matchedSmart", "tourApproveAllTitle",
   "tourApproveAllBody", "whatsNewApproveAllTitle", "whatsNewApproveAllBody"]) {
   assert.ok(i18n.includes(`${key}:`), `i18n missing ${key}`);
 }
-assert.ok(main.includes('t("matchedAll")'), "log line labels ALL clicks");
+// fork: account-sheet auto-approve section trimmed, log line gone
 assert.ok(!main.includes("auto-approve-smart"), "smart toggle row removed");
 assert.ok(!main.includes("trustGroupHtml"), "trust groups removed from sheet");
 ok("UI copy honest: manual-enable ALL DWYOR, no stale gate claims");

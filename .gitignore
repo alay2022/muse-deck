@@ -27,3 +27,4 @@ __pycache__/
 *.dmg
 *.AppImage
 SHA256SUMS.txt
+muse-deck-*.patch

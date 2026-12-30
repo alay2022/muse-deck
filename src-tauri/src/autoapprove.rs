@@ -1764,6 +1764,31 @@ pub fn init_script(enabled_seed: bool, allow_loopback: bool) -> String {
       }});
   }} catch (e) {{}}
 
+  // Cheap marked-card signature: only the approval roots
+  // Muse itself marks (newest 20, first 160 chars each), no
+  // button walk, no layout reads. A changed signature means
+  // a real approval card appeared/changed, so the streaming
+  // cap below must not delay it; unchanged streaming text
+  // keeps the cap. Unmarked cards keep the cap too: their
+  // honest worst case is the first tick after 3s plus the
+  // idle-scheduler timeout (<=800ms), not "<1.5s".
+  var lastMarkedSignature = null;
+  function markedSignature() {{
+    try {{
+      var roots = document.querySelectorAll(MARKER);
+      var parts = [String(roots.length)];
+      for (var i = Math.max(0, roots.length - 20);
+           i < roots.length; i++) {{
+        parts.push(
+          String(roots[i].textContent || '').slice(0, 160)
+        );
+      }}
+      return parts.join('\u0001').slice(0, 4000);
+    }} catch (e) {{
+      return null;
+    }}
+  }}
+
   function scan(force) {{
     if (scanning) {{ scanQueued = true; return; }}
     if (!enabled()) {{
@@ -1773,6 +1798,7 @@ pub fn init_script(enabled_seed: bool, allow_loopback: bool) -> String {
       // instead of stalling on the pre-toggle fingerprint.
       present = {{}};
       lastSentAt = {{}};
+      lastMarkedSignature = null;
       window.__museDeckAutoApproveClicked = {{}};
       return;
     }}
@@ -1786,6 +1812,15 @@ pub fn init_script(enabled_seed: bool, allow_loopback: bool) -> String {
       // (attribute-only reveals, the 20s re-report) instead of
       // walking every button every 1.5s in every account.
       if (document.hidden && now - lastScanAt < 4000) return;
+      // Streaming page: DOM is dirty on every tick, so cap
+      // full scans at one per 3s (low-end phones: a full
+      // button walk every 1.5s while tokens stream is the
+      // jank; the desktop twin keeps the same cap only
+      // because the marked-card bypass below means a real
+      // approval card is never delayed by it). domDirty
+      // stays set, so the next tick after the cap scans.
+      if (now - lastFullScanAt < 3000 &&
+          markedSignature() === lastMarkedSignature) return;
       if (!domDirty &&
           now - lastFullScanAt < (document.hidden ? 15000 : 6000)) return;
     }}
@@ -1796,6 +1831,7 @@ pub fn init_script(enabled_seed: bool, allow_loopback: bool) -> String {
     lastScanAt = now;
     lastFullScanAt = now;
     domDirty = false;
+    lastMarkedSignature = markedSignature();
     var stillPresent = {{}};
     // Signals ride intercepted navigations: several assigns in
     // one tick would replace each other and only the last card

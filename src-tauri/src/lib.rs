@@ -4071,8 +4071,12 @@ fn create_workbench_webview(app: &AppHandle) -> Result<(), String> {
         .get_window("main")
         .ok_or_else(|| "Main window is gone.".to_string())?;
     let url = Url::parse(WORKBENCH_URL).map_err(|e| e.to_string())?;
+    let download_app = app.clone();
     let mut builder = WebviewBuilder::new(WORKBENCH_LABEL, WebviewUrl::External(url))
         .disable_drag_drop_handler()
+        .on_download(move |_webview, event| {
+            handle_download_event(&download_app, event, None)
+        })
         .user_agent(user_agent())
         .zoom_hotkeys_enabled(true)
         .on_navigation(|url| {

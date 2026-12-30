@@ -30,7 +30,7 @@
       data-i18n-aria="privacyIsolation" data-i18n-title="privacyIsolation" aria-label="Privacy isolation" title="Privacy isolation">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l7 2.6v5.2c0 4.6-3 7.7-7 9.2-4-1.5-7-4.6-7-9.2V6.1z"/><path d="M9.2 12l2 2 3.6-3.8"/></svg>
     </button>
-    <button id="rail-room" class="rail-btn" type="button" data-panel="room"
+    <button id="rail-room" class="rail-btn hidden" type="button" data-panel="room"
       data-i18n-aria="roomPanel" data-i18n-title="roomPanel" aria-label="Room & broadcast" title="Room & broadcast">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>
       <span id="room-badge" class="bell-badge hidden" aria-hidden="true">0</span>
@@ -85,6 +85,10 @@
           <option value="pinned" data-i18n="sortPinned">Pinned first</option>
         </select>
       </div>
+      <button id="open-workbench" class="btn btn-secondary btn-block workbench-entry" type="button">
+        <strong data-i18n="workbench">工作台</strong>
+        <small data-i18n="workbenchSub">pool.536677.xyz</small>
+      </button>
       <div class="switch-row no-vpn-row" id="no-vpn-row">
         <label for="no-vpn-switch"><strong data-i18n="noVpnTitle">No VPN/proxy mode</strong><small id="no-vpn-sub" data-i18n="noVpnSub">Use your real connection. Muse opens right away.</small></label>
         <button id="no-vpn-switch" class="switch no-vpn-switch" type="button" role="switch" aria-checked="false" data-i18n-aria="noVpnSwitchLabel" aria-label="Turn no VPN/proxy mode on or off"><span class="thumb"></span></button>

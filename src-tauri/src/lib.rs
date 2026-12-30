@@ -303,6 +303,9 @@ struct AppState {
     /// layered above the shell, so they must stay hidden then or they
     /// cover the modal and swallow its clicks.
     modal_open: Mutex<bool>,
+    /// Fork addition: the pool workbench webview is the visible
+    /// page instead of the active account. Memory only.
+    workbench_active: Mutex<bool>,
     /// Consecutive automatic reconnect attempts since the last manual
     /// route action or long stable connection. Capped so a flapping
     /// tunnel ends in an honest Failed state instead of looping.
@@ -495,6 +498,8 @@ struct NewChatEvent {
 struct Snapshot {
     accounts: Vec<AccountSnapshot>,
     active_account_id: Option<String>,
+    /// Fork addition: workbench page is showing (see AppState).
+    workbench_active: bool,
     profiles: Vec<ProfileSnapshot>,
     selected_profile_id: Option<String>,
     route: RoutePref,
@@ -1339,6 +1344,7 @@ fn snapshot(app: &AppHandle) -> Snapshot {
             })
             .collect(),
         active_account_id: store.state.active_account_id.clone(),
+        workbench_active: *state.workbench_active.lock().unwrap(),
         profiles: store
             .state
             .profiles
@@ -2562,6 +2568,9 @@ fn close_auth_popups(app: &AppHandle) {
 }
 
 fn hide_account_webviews(app: &AppHandle) {
+    if let Some(webview) = app.get_webview(WORKBENCH_LABEL) {
+        let _ = webview.hide();
+    }
     let accounts = {
         let state = app.state::<AppState>();
         let store = state.store.lock().unwrap();
@@ -2616,9 +2625,20 @@ fn show_active_account_webview(app: &AppHandle) {
             store.state.active_account_id.clone(),
         )
     };
+    let workbench_active = *state.workbench_active.lock().unwrap();
+    if let Some(webview) = app.get_webview(WORKBENCH_LABEL) {
+        if traffic_allowed && !modal_open && workbench_active {
+            let _ = webview.set_position(LogicalPosition::new(bounds.x, bounds.y));
+            let _ = webview.set_size(LogicalSize::new(bounds.width, bounds.height));
+            let _ = webview.show();
+            let _ = webview.set_focus();
+        } else {
+            let _ = webview.hide();
+        }
+    }
     for account in &accounts {
         if let Some(webview) = app.get_webview(&account_label(&account.id)) {
-            if traffic_allowed && !modal_open && active_id.as_deref() == Some(account.id.as_str()) {
+            if traffic_allowed && !modal_open && !workbench_active && active_id.as_deref() == Some(account.id.as_str()) {
                 let _ = webview.set_position(LogicalPosition::new(bounds.x, bounds.y));
                 let _ = webview.set_size(LogicalSize::new(bounds.width, bounds.height));
                 let _ = webview.show();
@@ -4031,11 +4051,99 @@ async fn add_account(app: AppHandle, name: String) -> Result<Snapshot, String> {
     Ok(snapshot(&app))
 }
 
+/// Fork addition: lei's pool workbench as its own isolated page
+/// beside the Muse accounts. One permanent webview with its own
+/// profile/data directory (its login persists, separate from every
+/// Muse account), the same forwarder proxy + Windows browser args
+/// as account webviews (WebView2 shared-environment rule), and
+/// navigation pinned to the workbench host. No init scripts, no
+/// auto-approve, zero Tauri IPC (capabilities stay shell-only).
+const WORKBENCH_LABEL: &str = "workbench";
+const WORKBENCH_URL: &str = "https://pool.536677.xyz/";
+
+fn create_workbench_webview(app: &AppHandle) -> Result<(), String> {
+    if app.get_webview(WORKBENCH_LABEL).is_some() {
+        return Ok(());
+    }
+    let state = app.state::<AppState>();
+    let window = app
+        .get_window("main")
+        .ok_or_else(|| "Main window is gone.".to_string())?;
+    let url = Url::parse(WORKBENCH_URL).map_err(|e| e.to_string())?;
+    let mut builder = WebviewBuilder::new(WORKBENCH_LABEL, WebviewUrl::External(url))
+        .disable_drag_drop_handler()
+        .user_agent(user_agent())
+        .zoom_hotkeys_enabled(true)
+        .on_navigation(|url| {
+            // Only the workbench host loads in-app; anything else
+            // is denied silently (never the system browser from
+            // this callback, same rule as account pages).
+            url.scheme() == "https" && url.host_str() == Some("pool.536677.xyz")
+        });
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        // Fixed profile id, distinct from every account profile.
+        builder = builder.profile_identifier([
+            0x70, 0x6f, 0x6f, 0x6c, 0x2d, 0x77, 0x6f, 0x72, 0x6b, 0x62, 0x65, 0x6e, 0x63, 0x68,
+            0x21, 0x01,
+        ]);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let dir = {
+            let store = state.store.lock().unwrap();
+            store.account_data_dir("workbench")
+        };
+        builder = builder.data_directory(dir);
+    }
+    let forwarder_url = state.forwarder.proxy_url();
+    builder = builder.proxy_url(validated_forwarder_proxy_url(&forwarder_url)?);
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.additional_browser_args(&state.browser_args);
+    }
+    let bounds = *state.bounds.lock().unwrap();
+    match window.add_child(
+        builder,
+        LogicalPosition::new(bounds.x, bounds.y),
+        LogicalSize::new(bounds.width, bounds.height),
+    ) {
+        Ok(webview) => {
+            let _ = webview.hide();
+            Ok(())
+        }
+        Err(e) => {
+            if app.get_webview(WORKBENCH_LABEL).is_some() {
+                Ok(())
+            } else {
+                Err(format!("Could not create the workbench view: {e}"))
+            }
+        }
+    }
+}
+
+/// Show the workbench page instead of the active account.
+/// Switching to any account switches back (switch_account clears
+/// the flag). Fail-closed visibility is unchanged: the page only
+/// shows while traffic is allowed, unlocked, and no modal is open.
+#[tauri::command]
+async fn open_workbench(app: AppHandle) -> Result<Snapshot, String> {
+    if *app.state::<AppState>().locked.lock().unwrap() {
+        return Err("Muse Deck is locked.".to_string());
+    }
+    create_workbench_webview(&app)?;
+    *app.state::<AppState>().workbench_active.lock().unwrap() = true;
+    show_active_account_webview(&app);
+    emit_state(&app);
+    Ok(snapshot(&app))
+}
+
 #[tauri::command]
 async fn switch_account(app: AppHandle, account_id: String) -> Result<Snapshot, String> {
     if *app.state::<AppState>().locked.lock().unwrap() {
         return Err("Muse Deck is locked.".to_string());
     }
+    *app.state::<AppState>().workbench_active.lock().unwrap() = false;
     let (accounts, was_sleeping) = {
         let state = app.state::<AppState>();
         let mut store = state.store.lock().unwrap();
@@ -7432,7 +7540,13 @@ async fn set_view_bounds(
         let store = state.store.lock().unwrap();
         store.state.active_account_id.clone()
     };
-    if let Some(active_id) = active_id {
+    let workbench_active = *app.state::<AppState>().workbench_active.lock().unwrap();
+    if workbench_active {
+        if let Some(webview) = app.get_webview(WORKBENCH_LABEL) {
+            let _ = webview.set_position(LogicalPosition::new(bounds.x, bounds.y));
+            let _ = webview.set_size(LogicalSize::new(bounds.width, bounds.height));
+        }
+    } else if let Some(active_id) = active_id {
         if let Some(webview) = app.get_webview(&account_label(&active_id)) {
             let _ = webview.set_position(LogicalPosition::new(bounds.x, bounds.y));
             let _ = webview.set_size(LogicalSize::new(bounds.width, bounds.height));
@@ -7455,6 +7569,45 @@ async fn nav_action(app: AppHandle, action: String) -> Result<(), String> {
             .and_then(|id| store.state.accounts.iter().find(|a| &a.id == id).cloned());
         (active, traffic_allowed)
     };
+    // Fork addition: nav buttons act on the workbench page
+    // while it is showing ("home" = workbench home).
+    if *app.state::<AppState>().workbench_active.lock().unwrap() {
+        if !traffic_allowed {
+            return Err(
+                "Pages are blocked until the route is verified. Use Try again or Use Direct."
+                    .to_string(),
+            );
+        }
+        create_workbench_webview(&app)?;
+        show_active_account_webview(&app);
+        let webview = app
+            .get_webview(WORKBENCH_LABEL)
+            .ok_or_else(|| "The workbench view is not ready yet.".to_string())?;
+        match action.as_str() {
+            "back" => {
+                webview
+                    .eval("history.back()")
+                    .map_err(|e| format!("Could not go back: {e}"))?;
+            }
+            "forward" => {
+                webview
+                    .eval("history.forward()")
+                    .map_err(|e| format!("Could not go forward: {e}"))?;
+            }
+            "reload" => {
+                if webview.reload().is_err() {
+                    let _ = webview.eval("location.reload()");
+                }
+            }
+            "home" => {
+                webview
+                    .navigate(Url::parse(WORKBENCH_URL).unwrap())
+                    .map_err(|e| format!("Could not open the workbench: {e}"))?;
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
     let Some(account) = active_account else {
         return Err("No account is selected yet.".to_string());
     };
@@ -9446,6 +9599,7 @@ pub fn run() {
                 route_gate: route::RouteGate::new(),
                 forwarder: forwarder.clone(),
                 modal_open: Mutex::new(false),
+                workbench_active: Mutex::new(false),
                 reconnect_attempts: Mutex::new(0),
                 leak_port,
                 locked: Mutex::new(start_locked),
@@ -9767,6 +9921,7 @@ pub fn run() {
             check_ip,
             add_account,
             switch_account,
+            open_workbench,
             set_account_sleeping,
             clean_up,
             rename_account,

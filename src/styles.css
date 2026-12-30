@@ -1425,3 +1425,8 @@ html[data-theme="dark"] .room-msg-name { color: hsl(var(--agent-hue, 210) 75% 72
 .room-head-menu .room-export-bar .mini-btn { text-align: left; white-space: normal; overflow-wrap: anywhere; justify-content: flex-start; }
 .room-preset-row{display:flex;flex-wrap:wrap;gap:5px;align-items:center;padding-top:6px}
 .room-status-strip { display: none; }
+
+/* Fork addition: workbench entry at the top of the account list. */
+.workbench-entry { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; margin: 6px 0; text-align: left; }
+.workbench-entry small { opacity: .65; font-weight: 400; }
+.workbench-entry.workbench-active { border-color: var(--accent); color: var(--accent); }

@@ -1,7 +1,7 @@
 // Auto-approve contract test. Static checks that the desktop
 // (Rust), Android (Kotlin), and page-script copies of the rules
-// cannot drift apart, that approve-ALL is the default on both
-// platforms (DWYOR), and that the shell wiring exists.
+// cannot drift apart, that desktop auto-approve defaults OFF
+// (fork policy; Android twin unchanged), and shell wiring exists.
 // Run: node tests/auto-approve.test.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -166,13 +166,13 @@ assert.ok(rust.includes("card.rank === 3"));
 assert.ok(kotlin.includes("card.rank === 3"));
 ok("finder hardening + rank-3 gate identical desktop/Android");
 
-// Approve-ALL default everywhere; stored opt-out respected;
-// backup import forces off; first manual enable warns.
+// Desktop default OFF (fork policy); stored off never migrates
+// on; backup import forces off; first manual enable warns+ALL.
 assert.match(store, /#\[serde\(default\)\]\s*\n\s*pub auto_approve/);
 assert.match(rust, /pub struct AutoApproveConfig \{[^}]*pub enabled: bool/);
-assert.match(rust, /#\[serde\(default = "default_true"\)\]\s*\n\s*pub approve_all: bool/);
+assert.ok(!rust.includes('default = "default_true"'), "approve_all must not serde-default true");
 assert.match(rust, /impl Default for AutoApproveConfig/);
-assert.match(rust, /enabled: true,\s*\n\s*approve_all: true,/);
+assert.match(rust, /enabled: false,\s*\n\s*approve_all: false,/);
 assert.match(rust, /Decision::Click\(MatchedBy::All\)/);
 assert.match(rust, /MatchedBy::All => "all"/);
 assert.match(androidStore, /"autoApproveAll"/);
@@ -182,8 +182,8 @@ assert.match(lib, /auto-approve-warning-required/);
 // live config and only guards read-only on the legacy path.
 assert.match(lib, /account\.auto_approve\.approve_all = true;/);
 assert.match(lib, /!approve_all\s*\n\s*&& matches!/);
-assert.match(main, /enabled: true,\s*\n\s*approveAll: true,/);
-ok("approve-ALL default desktop/Android, opt-out, backup off, warning gate");
+assert.match(main, /enabled: false,\s*\n\s*approveAll: false,/);
+ok("desktop default off, manual ALL, opt-out, backup off, warning gate");
 
 // No UI copy may claim the old gates (never-auto-click /
 // trusted-only / off-by-default / smart tier as a live mode).
@@ -203,7 +203,7 @@ for (const key of ["matchedAll", "matchedSmart", "tourApproveAllTitle",
 assert.ok(main.includes('t("matchedAll")'), "log line labels ALL clicks");
 assert.ok(!main.includes("auto-approve-smart"), "smart toggle row removed");
 assert.ok(!main.includes("trustGroupHtml"), "trust groups removed from sheet");
-ok("UI copy honest: ALL default DWYOR, no stale gate claims");
+ok("UI copy honest: manual-enable ALL DWYOR, no stale gate claims");
 
 // Signal channel: intercepted navigation, muse.ai only, popup
 // denied, zero IPC (no invoke from account pages).
@@ -257,8 +257,8 @@ ok(`i18n EN/ID complete for ${approveKeys.length} auto-approve keys`);
 // Six HIGH regressions, both platforms: (1) Gone/forget clear
 // the native clicked set so a repeat card after Gone/sleep/
 // toggle re-decides; (2) a full 4000-char summary fits the
-// transport cap; (3) one-time ALL-default migration marker,
-// backup import born marked+off; (4) Android approved expiry
+// transport cap; (3) legacy migration marker persists but
+// desktop load never migrates off->on, backup born marked+off; (4) Android approved expiry
 // is checked at report time; (5) gates/opt-out re-checked
 // immediately before the click eval.
 {
@@ -283,7 +283,7 @@ ok(`i18n EN/ID complete for ${approveKeys.length} auto-approve keys`);
   assert.ok(!mainActivity.includes("json.length > 4096"), "old bridge cap gone");
   // (3) Migration marker everywhere it must persist.
   assert.match(rust, /pub all_default_migrated: bool/);
-  assert.match(rust, /!self\.all_default_migrated && !self\.enabled && !self\.warned/);
+  assert.ok(!rust.includes("!self.all_default_migrated && !self.enabled"), "desktop must not migrate off->on");
   assert.match(kotlin, /val allDefaultMigrated: Boolean = true/);
   assert.match(kotlin, /!allDefaultMigrated && !enabled && !warned/);
   assert.match(androidStore, /"autoApproveAllDefaultMigrated"/);

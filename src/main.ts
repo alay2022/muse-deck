@@ -167,6 +167,8 @@ const LANGUAGES = [
 interface Snapshot {
   accounts: Account[];
   activeAccountId: string | null;
+  /** Fork addition: pool workbench page is showing. */
+  workbenchActive?: boolean;
   profiles: VpnProfileMeta[];
   selectedProfileId: string | null;
   route: RoutePref;
@@ -515,7 +517,8 @@ function decisionAccounts(snap: Snapshot): Array<{ account: Account; info: Agent
 }
 
 // ------------------------------------------------- auto-approve
-// Per-account, ON by default in approve-ALL mode (DWYOR): every
+// Per-account, OFF by default (fork policy): only a manual
+// enable (DWYOR warning) turns it on, in approve-ALL mode: every
 // recognised card clicks, including payment/checkout, delete,
 // and Always allow. The backend decides and clicks; the shell
 // shows the on/off state, the opt-out, pending leftovers, and
@@ -524,19 +527,19 @@ function decisionAccounts(snap: Snapshot): Array<{ account: Account; info: Agent
 function autoApproveOf(account: Account): AutoApproveConfig {
   if (!account.autoApprove) {
     return {
-      enabled: true,
-      approveAll: true,
+      enabled: false,
+      approveAll: false,
       warned: false,
       trustedSites: [],
       trustedCategories: [],
       trustedChats: [],
     };
   }
-  // Old snapshots without the field are ALL mode, like the
-  // backend's serde default.
+  // Old snapshots without the field are not ALL mode, like
+  // the backend's serde default (fork policy).
   return {
     ...account.autoApprove,
-    approveAll: account.autoApprove.approveAll ?? true,
+    approveAll: account.autoApprove.approveAll ?? false,
   };
 }
 
@@ -1454,6 +1457,7 @@ function render(snap: Snapshot, force = false) {
   const langSelect = $<HTMLSelectElement>("set-ui-language");
   if (force || document.activeElement !== langSelect) langSelect.value = lang;
   applyTheme(snap.theme);
+  $("open-workbench").classList.toggle("workbench-active", !!snap.workbenchActive);
   $("version-note").textContent = `Muse Deck v${snap.version} · Rust + Tauri`;
   $("version-note").title = t("diagnosticsTitle");
 
@@ -5399,6 +5403,14 @@ function wireEvents() {
 
   $("tidy-accounts").addEventListener("click", showTidyModal);
 
+  $("open-workbench").addEventListener("click", async () => {
+    closeDrawer();
+    try {
+      await invoke("open_workbench");
+    } catch (error) {
+      fail(error);
+    }
+  });
   $("add-account").addEventListener("click", () => {
     // Smallest unused "Account N": length+1 reissued numbers after a
     // deletion, creating the duplicates Tidy up then flags.

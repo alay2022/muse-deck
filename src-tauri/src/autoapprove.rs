@@ -259,26 +259,21 @@ pub const CHECKOUT_KEYWORDS: &[&str] = &[
 ];
 
 /// Per-account auto-approve settings, stored on the account.
-/// The default is ON in approve-ALL mode (owner decision,
-/// DWYOR): a fresh account, and a state file written before this
-/// feature, auto-approve every recognised card. Accounts stored
-/// by a pre-ALL build carry `enabled = false` as that era's
-/// default — never an opt-in, never an opt-out — so the first
-/// load under this build migrates them ON once
-/// (`all_default_migrated`, see `sanitized`); an opt-out made
-/// after that migration is stored with the flag set and stays
-/// off. An explicitly stored `enabled = true` expands to ALL
-/// because a missing `approveAll` field also defaults to true.
+/// Fork policy (lei, 2026-12-30): the default is OFF and
+/// `approve_all` defaults to false. A fresh account, a state
+/// file written before this feature, and any stored
+/// `enabled = false` all stay off — loading never migrates an
+/// account ON. Only an explicit manual enable (with the DWYOR
+/// warning) turns clicking on; that manual path selects ALL.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AutoApproveConfig {
     pub enabled: bool,
     /// Approve-ALL mode: every recognised card clicks, including
     /// checkout/payment, destructive, unknown, and Always allow
-    /// (rank 3). Serde-defaults to true so old state files (no
-    /// field) expand to ALL; only an explicit stored false keeps
-    /// the legacy trusted-only path.
-    #[serde(default = "default_true")]
+    /// (rank 3). Defaults to false (fork policy): a missing
+    /// field in an old state file must not widen to ALL. Only
+    /// the manual-enable command sets it true.
     pub approve_all: bool,
     /// Smart mode (legacy, no UI): low-risk cards (open a site,
     /// download) auto-approve without a trust entry. Only read
@@ -289,14 +284,10 @@ pub struct AutoApproveConfig {
     /// layer. (The default-on state never went through a manual
     /// enable, so this can be false while enabled.)
     pub warned: bool,
-    /// One-time ALL-default migration marker. Absent in state
-    /// written before the migration existed (field-level
-    /// `default` = false, overriding the container default):
-    /// the first `sanitized(false)` load then turns a stored
-    /// `enabled = false` ON in ALL mode and sets this, so only
-    /// an opt-out made after the migration stays off. Fresh
-    /// accounts and backup imports are born with it set (the
-    /// import is forced off and must never migrate ON).
+    /// Legacy migration marker, kept for state-file
+    /// compatibility. Fork policy: it no longer gates any
+    /// migration — a stored off stays off regardless — and
+    /// `sanitized` simply stamps it true.
     #[serde(default)]
     pub all_default_migrated: bool,
     pub trusted_sites: Vec<String>,
@@ -304,15 +295,11 @@ pub struct AutoApproveConfig {
     pub trusted_chats: Vec<String>,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 impl Default for AutoApproveConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
-            approve_all: true,
+            enabled: false,
+            approve_all: false,
             smart: false,
             warned: false,
             all_default_migrated: true,
@@ -325,33 +312,19 @@ impl Default for AutoApproveConfig {
 
 impl AutoApproveConfig {
     /// Repair a loaded/imported config: valid entries only,
-    /// deduplicated, capped. `force_off` is for backup import —
-    /// a crafted backup must not switch clicking on; the trust
-    /// lists survive (inert until the user enables + warns), and
-    /// `approve_all` returns to the mode default (true), inert
-    /// while off, so a manual re-enable is ALL again.
-    ///
-    /// A plain load (`force_off = false`) also runs the one-time
-    /// ALL-default migration: a config stored before the marker
-    /// existed whose `enabled` is false was written by a build
-    /// where off was the default, so it turns ON in ALL mode —
-    /// the copy has always promised ALL by default. An account
-    /// already on keeps its stored mode (an explicit legacy
-    /// `approve_all = false` is not widened). Either way the
-    /// marker is set, so an opt-out from now on is stored with
-    /// it and never migrates back on. Backup import sets the
-    /// marker too: imported off is a decision for this machine,
-    /// not a pre-migration default.
+    /// deduplicated, capped. Fork policy: loading never turns
+    /// clicking on. A stored `enabled = false` stays off (no
+    /// ALL-default migration), and backup import (`force_off`)
+    /// additionally clears smart/warned and `approve_all`, so a
+    /// crafted backup cannot switch clicking on or widen it to
+    /// ALL. An explicitly stored `enabled = true` (a manual
+    /// enable from an earlier session) is kept as stored.
     pub fn sanitized(mut self, force_off: bool) -> Self {
         if force_off {
             self.enabled = false;
             self.smart = false;
             self.warned = false;
-            self.approve_all = true;
-        } else if !self.all_default_migrated && !self.enabled && !self.warned {
-            self.enabled = true;
-            self.approve_all = true;
-            self.smart = false;
+            self.approve_all = false;
         }
         self.all_default_migrated = true;
         self.trusted_sites = sanitize_list(self.trusted_sites, sanitize_site);
@@ -2116,79 +2089,63 @@ mod tests {
     }
 
     #[test]
-    fn default_is_on_approve_all() {
+    fn default_is_off_and_never_migrates_on() {
+        // Fork policy: fresh config is off, approve_all false,
+        // and decides Ignore even for an unknown card.
         let config = AutoApproveConfig::default();
-        assert!(config.enabled);
-        assert!(config.approve_all);
+        assert!(!config.enabled);
+        assert!(!config.approve_all);
         assert!(!config.smart);
         assert!(!config.warned);
         assert!(config.trusted_sites.is_empty());
         assert!(config.trusted_categories.is_empty());
         assert!(config.trusted_chats.is_empty());
-        // Default-on clicks even an unknown card (DWYOR).
         let card = card("Allow Muse to do something new? Allow Deny");
         assert_eq!(
             decide(&config, true, &card, "/chat/abc"),
-            Decision::Click(MatchedBy::All)
-        );
-        // Missing fields in old state: approveAll defaults true,
-        // a stored enabled=true expands to ALL, an explicit
-        // approveAll false is the only legacy switch.
-        let old_off: AutoApproveConfig = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
-        assert!(!old_off.enabled);
-        assert!(old_off.approve_all);
-        assert!(!old_off.all_default_migrated);
-        // One-time migration: that stored off predates the
-        // marker (off was that build's default, never an
-        // opt-out), so the load sanitize turns it ON in ALL
-        // mode and stamps the marker…
-        let migrated = old_off.sanitized(false);
-        assert!(migrated.enabled && migrated.approve_all);
-        assert!(migrated.all_default_migrated);
-        assert_eq!(
-            decide(&migrated, true, &card, "/chat/abc"),
-            Decision::Click(MatchedBy::All)
-        );
-        // A pre-marker off WITH warned=true is an explicit
-        // opt-out (user saw the warning, then turned it off):
-        // never migrate it on.
-        let pre_opt_out: AutoApproveConfig =
-            serde_json::from_str(r#"{"enabled":false,"warned":true}"#).unwrap();
-        let pre_opt_out = pre_opt_out.sanitized(false);
-        assert!(!pre_opt_out.enabled && pre_opt_out.all_default_migrated);
-        // …and an opt-out made after the migration (marker
-        // stored) stays off across loads, forever.
-        let opted_out: AutoApproveConfig = serde_json::from_str(
-            r#"{"enabled":false,"approveAll":true,"allDefaultMigrated":true}"#,
-        )
-        .unwrap();
-        let opted_out = opted_out.sanitized(false);
-        assert!(!opted_out.enabled && opted_out.all_default_migrated);
-        assert_eq!(
-            decide(&opted_out, true, &card, "/chat/abc"),
             Decision::Ignore
         );
-        // A pre-migration account already on in explicit legacy
-        // mode is not widened; it only gains the marker, so a
-        // later opt-out cannot migrate back on either.
+        // Missing fields in old state default off / not ALL.
+        let old_off: AutoApproveConfig = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert!(!old_off.enabled);
+        assert!(!old_off.approve_all);
+        assert!(!old_off.all_default_migrated);
+        // No migration: a stored off (pre-marker, unwarned)
+        // stays off across loads.
+        let loaded = old_off.sanitized(false);
+        assert!(!loaded.enabled && !loaded.approve_all);
+        assert!(loaded.all_default_migrated);
+        assert_eq!(decide(&loaded, true, &card, "/chat/abc"), Decision::Ignore);
+        // Explicit opt-outs stay off too, marker or not.
+        for raw in [
+            r#"{"enabled":false,"warned":true}"#,
+            r#"{"enabled":false,"approveAll":true,"allDefaultMigrated":true}"#,
+        ] {
+            let cfg: AutoApproveConfig = serde_json::from_str(raw).unwrap();
+            assert!(!cfg.sanitized(false).enabled, "{raw}");
+        }
+        // An explicitly stored manual enable is kept as stored;
+        // a missing approveAll no longer widens it to ALL.
         let legacy_on: AutoApproveConfig =
             serde_json::from_str(r#"{"enabled":true,"approveAll":false,"smart":true}"#).unwrap();
         let legacy_on = legacy_on.sanitized(false);
         assert!(legacy_on.enabled && !legacy_on.approve_all && legacy_on.smart);
-        assert!(legacy_on.all_default_migrated);
         let old_on: AutoApproveConfig =
             serde_json::from_str(r#"{"enabled":true,"warned":true}"#).unwrap();
-        assert!(old_on.enabled && old_on.approve_all);
-        let legacy: AutoApproveConfig =
-            serde_json::from_str(r#"{"enabled":true,"approveAll":false}"#).unwrap();
-        assert!(!legacy.approve_all);
+        assert!(old_on.enabled && !old_on.approve_all);
         let empty: AutoApproveConfig = serde_json::from_str("{}").unwrap();
-        assert!(empty.enabled && empty.approve_all && !empty.smart);
+        assert!(!empty.enabled && !empty.approve_all && !empty.smart);
     }
 
     #[test]
     fn approve_all_clicks_everything_recognised() {
-        let config = AutoApproveConfig::default();
+        // Manual-enable state: on + ALL (never the default).
+        let config = AutoApproveConfig {
+            enabled: true,
+            approve_all: true,
+            warned: true,
+            ..AutoApproveConfig::default()
+        };
         for summary in [
             "Allow Muse to complete checkout on example.com, price Rp150.000? Allow Deny",
             "Allow Muse to pay for the order? Pay Cancel",
@@ -2217,7 +2174,7 @@ mod tests {
         // ...but off and closed gates still ignore everything.
         let off = AutoApproveConfig {
             enabled: false,
-            ..AutoApproveConfig::default()
+            ..config.clone()
         };
         assert_eq!(
             decide(&off, true, &card("Pay now? Pay Cancel"), "/chat/x"),
@@ -2243,27 +2200,29 @@ mod tests {
         assert_eq!(decide(&opt_out, true, &pay, "/chat/x"), Decision::Ignore);
         let stored = serde_json::to_string(&opt_out).unwrap();
         assert!(stored.contains(r#""enabled":false"#), "{stored}");
-        assert!(stored.contains(r#""approveAll":true"#), "{stored}");
+        assert!(stored.contains(r#""approveAll":false"#), "{stored}");
         // The migration marker round-trips with the opt-out, so
         // the load sanitize never migrates it back on.
         assert!(stored.contains(r#""allDefaultMigrated":true"#), "{stored}");
         let restored: AutoApproveConfig = serde_json::from_str(&stored).unwrap();
-        assert!(!restored.enabled && restored.approve_all);
+        assert!(!restored.enabled && !restored.approve_all);
         assert!(!restored.clone().sanitized(false).enabled);
         assert_eq!(decide(&restored, true, &pay, "/chat/x"), Decision::Ignore);
-        // Restart persistence of the default: ON + ALL round-trips.
+        // Restart persistence of the default: OFF round-trips.
         let stored = serde_json::to_string(&AutoApproveConfig::default()).unwrap();
         let restored: AutoApproveConfig = serde_json::from_str(&stored).unwrap();
-        assert!(restored.enabled && restored.approve_all && !restored.smart);
-        assert_eq!(
-            decide(&restored, true, &pay, "/chat/x"),
-            Decision::Click(MatchedBy::All)
-        );
+        assert!(!restored.enabled && !restored.approve_all && !restored.smart);
+        assert_eq!(decide(&restored, true, &pay, "/chat/x"), Decision::Ignore);
         // Toggle race: on -> click, off -> ignore, gates closed
         // (locked/sleeping/route) -> ignore, back on -> click.
         // The page-side enabled-flag re-check in click_script
         // covers a toggle landing between decision and click.
-        let mut cfg = AutoApproveConfig::default();
+        let mut cfg = AutoApproveConfig {
+            enabled: true,
+            approve_all: true,
+            warned: true,
+            ..AutoApproveConfig::default()
+        };
         assert_eq!(
             decide(&cfg, true, &pay, "/chat/x"),
             Decision::Click(MatchedBy::All)
@@ -2287,14 +2246,14 @@ mod tests {
         assert!(click_all
             .contains("markClicked(window.__museDeckAutoApproveClicked, target, Date.now());"));
         // Backup import: a crafted backup claiming on+ALL+warned
-        // arrives off, unwarned, ALL inert until manual enable.
+        // arrives off, unwarned, and not ALL.
         let crafted: AutoApproveConfig = serde_json::from_str(
             r#"{"enabled":true,"approveAll":true,"warned":true,"smart":true}"#,
         )
         .unwrap();
         let imported = crafted.sanitized(true);
         assert!(!imported.enabled && !imported.warned && !imported.smart);
-        assert!(imported.approve_all);
+        assert!(!imported.approve_all);
         // Imported off carries the migration marker: the next
         // plain load must not migrate it ON.
         assert!(imported.all_default_migrated);
@@ -2710,7 +2669,7 @@ mod tests {
         let imported = raw.sanitized(true);
         assert!(!imported.enabled);
         assert!(!imported.smart);
-        assert!(imported.approve_all);
+        assert!(!imported.approve_all);
         assert!(!imported.warned);
         assert_eq!(imported.trusted_sites.len(), 1);
     }

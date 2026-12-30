@@ -9,6 +9,8 @@ export type UiLanguage = "en" | "id" | "zh";
 
 const STRINGS: Record<string, { en: string; id: string; zh: string }> = {
   roomPanel: { en: "Room & broadcast", id: "Room & broadcast", zh: "房间与群发" },
+  workbench: { en: "Workbench", id: "Workbench", zh: "工作台" },
+  workbenchSub: { en: "pool.536677.xyz", id: "pool.536677.xyz", zh: "pool.536677.xyz" },
   roomBack: { en: "← Accounts", id: "← Akun", zh: "← 账号" },
   roomSubtitle: { en: "Rooms where your agents talk in turns, plus one message to all your On accounts.", id: "Room tempat agenmu ngobrol bergiliran, plus satu pesan ke semua akun On.", zh: "智能体轮流发言的房间，外加一条消息发给所有处于开启状态的账号。" },
   roomSetupOnce: { en: "Setup (once)", id: "Setting (sekali saja)", zh: "设置（仅一次）" },

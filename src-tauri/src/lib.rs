@@ -620,7 +620,7 @@ fn sanitize_loaded_state(state: &mut store::State) {
         state.hotkey = "ctrl+alt+v".to_string();
     }
     if let Some(lang) = &state.ui_language {
-        if !matches!(lang.as_str(), "en" | "id") {
+        if !matches!(lang.as_str(), "en" | "id" | "zh") {
             state.ui_language = None;
         }
     }
@@ -1508,10 +1508,10 @@ fn emit_state_now(app: &AppHandle) {
     let snap = snapshot(app);
     if let Some(tray) = app.tray_by_id("main") {
         let status = tray_tooltip(
-            if snap.ui_language.as_deref() == Some("id") {
-                "id"
-            } else {
-                "en"
+            match snap.ui_language.as_deref() {
+                Some("id") => "id",
+                Some("zh") => "zh",
+                _ => "en",
             },
             snap.locked,
             snap.phase,
@@ -2733,10 +2733,11 @@ fn set_message(app: &AppHandle, message: Option<String>) {
     *state.message.lock().unwrap() = message;
 }
 
-/// App UI language for backend messages that follow it ("en" | "id").
+/// App UI language for backend messages that follow it ("en" | "id" | "zh").
 fn ui_lang(store: &Store) -> &'static str {
     match store.state.ui_language.as_deref() {
         Some("id") => "id",
+        Some("zh") => "zh",
         _ => "en",
     }
 }
@@ -2803,7 +2804,12 @@ fn keep_alive_targets<'a>(
 /// restores on Windows; macOS/Linux open the menu) and how to
 /// quit fully, and states the RAM/battery cost.
 fn tray_hide_notice(lang: &str) -> (&'static str, &'static str) {
-    if lang == "id" {
+    if lang == "zh" {
+        (
+            "Muse Deck 仍在托盘中运行",
+            "auto-approve 和你的智能体仍在运行。要恢复窗口，从托盘图标菜单选「显示 Muse Deck」（或重新打开应用）。要完全退出，从该菜单选「完全退出（停止 auto-approve）」。在托盘运行时会占用内存和电量。",
+        )
+    } else if lang == "id" {
         (
             "Muse Deck masih berjalan di tray",
             "Auto-approve dan agenmu tetap berjalan. Untuk menampilkan jendela lagi, pilih Tampilkan Muse Deck dari menu ikon tray (atau buka lagi aplikasinya). Untuk keluar sepenuhnya, pilih Keluar sepenuhnya (hentikan auto-approve) dari menu itu. Selama berjalan di tray, aplikasi memakai RAM dan baterai.",
@@ -2823,7 +2829,14 @@ fn tray_hide_notice(lang: &str) -> (&'static str, &'static str) {
 /// it stops auto-approve: with close-to-tray on, this menu item
 /// is the only full exit, so it must not read as "close".
 fn tray_labels(lang: &str) -> [&'static str; 4] {
-    if lang == "id" {
+    if lang == "zh" {
+        [
+            "显示 Muse Deck",
+            "开关 VPN",
+            "立即锁定",
+            "完全退出（停止 auto-approve）",
+        ]
+    } else if lang == "id" {
         [
             "Tampilkan Muse Deck",
             "Nyalakan atau matikan VPN",
@@ -2849,8 +2862,11 @@ fn tray_tooltip(
     public_ip: Option<&str>,
 ) -> String {
     let id = lang == "id";
+    let zh = lang == "zh";
     if locked {
-        return if id {
+        return if zh {
+            "Muse Deck — 已锁定".to_string()
+        } else if id {
             "Muse Deck — terkunci".to_string()
         } else {
             "Muse Deck — locked".to_string()
@@ -2863,7 +2879,9 @@ fn tray_tooltip(
                 "manual" => "proxy",
                 "xray" => "VLESS/VMess",
                 "ssh" => {
-                    if id {
+                    if zh {
+                        "SSH 隧道"
+                    } else if id {
                         "tunnel SSH"
                     } else {
                         "SSH tunnel"
@@ -2871,25 +2889,37 @@ fn tray_tooltip(
                 }
                 _ => "VPN",
             },
-            if id { "tersambung" } else { "connected" },
+            if zh {
+                "已连接"
+            } else if id {
+                "tersambung"
+            } else {
+                "connected"
+            },
             public_ip.map(|ip| format!(" ({ip})")).unwrap_or_default()
         ),
         Phase::Connecting => {
-            if id {
+            if zh {
+                "Muse Deck — 连接中…".to_string()
+            } else if id {
                 "Muse Deck — menyambung…".to_string()
             } else {
                 "Muse Deck — connecting…".to_string()
             }
         }
         Phase::Failed => {
-            if id {
+            if zh {
+                "Muse Deck — 路由已阻断（fail-closed）".to_string()
+            } else if id {
                 "Muse Deck — rute diblokir (fail-closed)".to_string()
             } else {
                 "Muse Deck — route blocked (fail-closed)".to_string()
             }
         }
         Phase::Off => {
-            if id {
+            if zh {
+                "Muse Deck — 直连（无 VPN）".to_string()
+            } else if id {
                 "Muse Deck — langsung tanpa VPN".to_string()
             } else {
                 "Muse Deck — Direct".to_string()
@@ -7160,6 +7190,7 @@ async fn set_ui_language(app: AppHandle, language: String) -> Result<Snapshot, S
     let mut store = state.store.lock().unwrap();
     let lang = match language.as_str() {
         "id" => "id",
+        "zh" => "zh",
         _ => "en",
     };
     store.state.ui_language = Some(lang.to_string());

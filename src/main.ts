@@ -1336,11 +1336,10 @@ let lastAltSig = "";
 let lastMediaSig = "";
 
 function snapshotLanguage(snap: Snapshot): UiLanguage {
-  return snap.uiLanguage === "id" || snap.uiLanguage === "en"
-    ? snap.uiLanguage
-    : navigator.language?.toLowerCase().startsWith("id")
-      ? "id"
-      : "en";
+  if (snap.uiLanguage === "id" || snap.uiLanguage === "en" ||
+      snap.uiLanguage === "zh") return snap.uiLanguage;
+  const nav = navigator.language?.toLowerCase() ?? "";
+  return nav.startsWith("zh") ? "zh" : nav.startsWith("id") ? "id" : "en";
 }
 
 /** Last finished download from the backend activity log
@@ -2586,7 +2585,7 @@ function buildAccountRow(account: Account, index: number, inFolder = false): HTM
   // numbers. A bare "—" with the hint hiding in a tooltip read
   // as "broken" — the short form fits the column, the full
   // instruction stays in title/aria-label.
-  const usageHint = uiLanguage() === "id" ? "Buka Usage" : "Open Usage";
+  const usageHint = uiLanguage() === "zh" ? "打开 Usage" : uiLanguage() === "id" ? "Buka Usage" : "Open Usage";
   li.setAttribute(
     "aria-label",
     `${account.name} — ${statusText} — ${usageFull || t("usageUnknown")}`,
@@ -3247,7 +3246,7 @@ function chatStatusLabel(status: ChatStatus): string {
 function decisionDate(ts: number): string {
   if (!ts) return "";
   return new Intl.DateTimeFormat(
-    uiLanguage() === "id" ? "id-ID" : "en-GB",
+    uiLanguage() === "zh" ? "zh-CN" : uiLanguage() === "id" ? "id-ID" : "en-GB",
     { day: "numeric", month: "short", year: "numeric" },
   ).format(new Date(ts * 1000));
 }
@@ -3539,16 +3538,20 @@ async function openRoomSideChat(
         (a) => a.name.trim().toLowerCase() === wanted)
     : [];
   const shown = accountName.trim()
-    || (uiLanguage() === "id" ? "tanpa nama" : "unnamed");
+    || (uiLanguage() === "zh" ? "未命名" : uiLanguage() === "id" ? "tanpa nama" : "unnamed");
   if (matches.length === 0) {
-    return uiLanguage() === "id"
-      ? `Akun "${shown}" tidak ada di perangkat ini, jadi side chat itu tidak bisa dibuka di sini.`
-      : `The account "${shown}" is not on this device, so that side chat cannot be opened here.`;
+    return uiLanguage() === "zh"
+      ? `账号“${shown}”不在这台设备上，无法在这里打开那个旁聊。`
+      : uiLanguage() === "id"
+        ? `Akun "${shown}" tidak ada di perangkat ini, jadi side chat itu tidak bisa dibuka di sini.`
+        : `The account "${shown}" is not on this device, so that side chat cannot be opened here.`;
   }
   if (matches.length > 1) {
-    return uiLanguage() === "id"
-      ? `Ada ${matches.length} akun bernama "${shown}" di perangkat ini, jadi side chat itu tidak dibuka agar tidak salah akun. Ganti nama salah satunya dulu.`
-      : `There are ${matches.length} accounts named "${shown}" on this device, so that side chat was not opened to avoid the wrong account. Rename one of them first.`;
+    return uiLanguage() === "zh"
+      ? `这台设备上有 ${matches.length} 个叫“${shown}”的账号，为免开错账号，没有打开那个旁聊。先给其中一个改名。`
+      : uiLanguage() === "id"
+        ? `Ada ${matches.length} akun bernama "${shown}" di perangkat ini, jadi side chat itu tidak dibuka agar tidak salah akun. Ganti nama salah satunya dulu.`
+        : `There are ${matches.length} accounts named "${shown}" on this device, so that side chat was not opened to avoid the wrong account. Rename one of them first.`;
   }
   // Invoke first, leave the room only on success: on failure the
   // user stays on the card, where the room's Copy-link hint
@@ -3981,7 +3984,7 @@ function newSideChatModal(project: Project) {
       const account = snap.accounts.find((a) => a.id === accountId);
       const typed = $<HTMLInputElement>("new-chat-title").value.trim();
       const date = new Intl.DateTimeFormat(
-        uiLanguage() === "id" ? "id-ID" : "en-GB",
+        uiLanguage() === "zh" ? "zh-CN" : uiLanguage() === "id" ? "id-ID" : "en-GB",
         { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" },
       ).format(new Date());
       const title = typed || t("newSideChatDefaultTitle", { date });
@@ -6837,6 +6840,7 @@ function wireOnboarding() {
   };
   $("pick-en").addEventListener("click", () => void choose("en"));
   $("pick-id").addEventListener("click", () => void choose("id"));
+  $("pick-zh").addEventListener("click", () => void choose("zh"));
 
   $<HTMLSelectElement>("set-ui-language").addEventListener("change", async (event) => {
     const language = (event.target as HTMLSelectElement).value as UiLanguage;
@@ -6919,7 +6923,7 @@ async function main() {
     $("language-picker").classList.remove("hidden");
     syncNativeViewsHidden();
     syncOverlayInert();
-    (uiLanguage() === "id" ? $("pick-id") : $("pick-en")).focus();
+    (uiLanguage() === "zh" ? $("pick-zh") : uiLanguage() === "id" ? $("pick-id") : $("pick-en")).focus();
   } else {
     // Announcement board: forced on EVERY launch of v0.5.3, with
     // no seen marker — closing it only hides it until next launch

@@ -90,7 +90,7 @@ ok("owner-only controls gated + explained for non-owners");
 
 // Old schema: honest re-run instruction in both languages.
 assert.match(room, /isSchemaOutdated/);
-assert.match(i18n, /roomSchemaOutdated: \{ en: "[^"]*schema\.sql[^"]*", id: "[^"]*Run ulang[^"]*" \}/);
+assert.match(i18n, /roomSchemaOutdated: \{ en: "[^"]*schema\.sql[^"]*", id: "[^"]*Run ulang[^"]*", zh: "[^"]*" \}/);
 assert.match(room, /roomchat_presence", auth\(entry\)/); // chat fallback
 ok("schema-outdated message + presence fallback");
 
@@ -110,7 +110,7 @@ const panel = html.slice(html.indexOf('id="panel-room"'), html.indexOf('id="view
 for (const m of panel.matchAll(/data-i18n(?:-placeholder|-aria|-title)?="([A-Za-z]+)"/g)) used.add(m[1]);
 for (const s of ["Open", "Doing", "Blocked", "Done"]) used.add(`roomTaskStatus${s}`);
 for (const key of used) {
-  assert.match(i18n, new RegExp(`${key}: \\{ en: ".+", id: ".+" \\}`), `i18n ${key}`);
+  assert.match(i18n, new RegExp(`${key}: \\{ en: ".+", id: ".+", zh: ".+" \\}`), `i18n ${key}`);
 }
 ok(`${used.size} room/broadcast strings present in EN + ID`);
 

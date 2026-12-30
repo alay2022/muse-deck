@@ -1,0 +1,38 @@
+name: Build Windows installer
+
+# Manual Windows-only build (e.g. from a fork with local changes).
+# Mirrors the Windows leg of release.yml, NSIS bundle only; the
+# setup .exe is uploaded as a workflow artifact, no release is
+# published.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: node scripts/fetch-wireproxy.mjs x86_64-pc-windows-msvc
+      - run: node scripts/fetch-xray.mjs x86_64-pc-windows-msvc
+      - name: Build installer
+        run: npx tauri build --target x86_64-pc-windows-msvc --bundles nsis
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-deck-windows
+          if-no-files-found: error
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe

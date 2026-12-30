@@ -144,7 +144,7 @@ assert.ok(fnMatch, "usageLine not found in main.ts");
 const i18n = read("src/i18n.ts");
 const strings = {};
 for (const m of i18n.matchAll(
-  /(usage\w+): \{ en: "([^"]*)", id: "([^"]*)" \}/g,
+  /(usage\w+): \{ en: "([^"]*)", id: "([^"]*)", zh: "([^"]*)" \}/g,
 )) {
   strings[m[1]] = m[3]; // id: the longer language, worst case
 }

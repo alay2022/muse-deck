@@ -68,9 +68,9 @@ const roomMod = await import(pathToFileURL(join(pureDir, "roomchat.mjs")).href);
   // Placeholder parity en vs id per entry.
   let bad = 0;
   for (const m of i18n.matchAll(
-    /^ {2}\w+: \{ en: "((?:[^"\\]|\\.)*)", id: "((?:[^"\\]|\\.)*)" \}/gm)) {
+    /^ {2}\w+: \{ en: "((?:[^"\\]|\\.)*)", id: "((?:[^"\\]|\\.)*)", zh: "((?:[^"\\]|\\.)*)" \}/gm)) {
     const ph = (s) => [...s.matchAll(/\{(\w+)\}/g)].map((x) => x[1]).sort().join();
-    if (ph(m[1]) !== ph(m[2])) bad++;
+    if (ph(m[1]) !== ph(m[2]) || ph(m[1]) !== ph(m[3])) bad++;
   }
   check("guard-i18n-placeholder-parity", bad === 0,
     `${bad} entries with en/id placeholder mismatch`);

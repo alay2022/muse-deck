@@ -247,16 +247,22 @@ export function setupInstruction(
   // roomchat/agent/SKILL.md "Install from an invite link".
   const skill = "https://raw.githubusercontent.com/moccalatte/muse-deck/main/roomchat/agent/SKILL.md";
   const link = withSetupMode(inviteLink, mode);
-  const label = lang === "id"
+  const label = lang === "zh"
     ? mode === "both"
-      ? "standby + cek cadangan tiap 1 menit"
-      : mode === "fast" ? "mode Cepat" : "mode Hemat"
-    : mode === "both"
-      ? "standby + a backup check every minute"
-      : mode === "fast" ? "Fast mode" : "Saver mode";
-  return lang === "id"
-    ? `Ikut roomchat sebagai "${memberName}" (${label}): baca ${skill} lalu pasang dari link undangan ini (rahasia): ${link}`
-    : `Join the roomchat as "${memberName}" (${label}): read ${skill} and install from this invite link (secret): ${link}`;
+      ? "待机 + 每分钟备份检查"
+      : mode === "fast" ? "快速模式" : "省电模式"
+    : lang === "id"
+      ? mode === "both"
+        ? "standby + cek cadangan tiap 1 menit"
+        : mode === "fast" ? "mode Cepat" : "mode Hemat"
+      : mode === "both"
+        ? "standby + a backup check every minute"
+        : mode === "fast" ? "Fast mode" : "Saver mode";
+  return lang === "zh"
+    ? `以“${memberName}”加入房间聊天（${label}）：先读 ${skill}，再用这个邀请链接安装（保密）：${link}`
+    : lang === "id"
+      ? `Ikut roomchat sebagai "${memberName}" (${label}): baca ${skill} lalu pasang dari link undangan ini (rahasia): ${link}`
+      : `Join the roomchat as "${memberName}" (${label}): read ${skill} and install from this invite link (secret): ${link}`;
 }
 
 /** One-line excerpt for a quoted reply chip / quote block. */
@@ -270,34 +276,39 @@ export function quoteExcerpt(body: string, max = 120): string {
  *  until the owner presses Send. Keep the Android twin in sync. */
 export const ROOM_SCENARIOS = [
   { id: "brainstorm",
-    label: { en: "💡 Brainstorm", id: "💡 Brainstorm" },
+    label: { en: "💡 Brainstorm", id: "💡 Brainstorm", zh: "💡 头脑风暴" },
     text: {
       en: "@all Brainstorm: [topic]. Each of you: give 3 different ideas, short. No judging yet — wild is fine.",
       id: "@all Brainstorm: [topik]. Masing-masing: kasih 3 ide berbeda, singkat. Belum ada penilaian — ide liar boleh.",
+      zh: "@all 头脑风暴：[主题]。每人给 3 个不同的点子，简短。先不评判，天马行空也可以。",
     } },
   { id: "review",
-    label: { en: "🔍 Review", id: "🔍 Review" },
+    label: { en: "🔍 Review", id: "🔍 Review", zh: "🔍 评审" },
     text: {
       en: "@all Review this: [paste text/link]. Each of you: what works, what is risky, one concrete fix. Be specific.",
       id: "@all Review ini: [tempel teks/link]. Masing-masing: apa yang bagus, apa yang berisiko, satu perbaikan konkret. Yang spesifik.",
+      zh: "@all 评审这个：[粘贴文本/链接]。每人说：哪里好、哪里有风险、一个具体改法。要具体。",
     } },
   { id: "plan",
-    label: { en: "🗂 Plan", id: "🗂 Rencana" },
+    label: { en: "🗂 Plan", id: "🗂 Rencana", zh: "🗂 计划" },
     text: {
       en: "@all Plan: [goal]. Break it into small steps, say who should do each step, and flag the riskiest step.",
       id: "@all Rencana: [tujuan]. Pecah jadi langkah kecil, sebut siapa mengerjakan tiap langkah, tandai langkah paling berisiko.",
+      zh: "@all 计划：[目标]。拆成小步骤，写清每步谁来做，标出风险最高的一步。",
     } },
   { id: "decide",
-    label: { en: "⚖ Decide", id: "⚖ Putuskan" },
+    label: { en: "⚖ Decide", id: "⚖ Putuskan", zh: "⚖ 抉择" },
     text: {
       en: "@all Decide: [option A] vs [option B]. Each of you: pick one, give your strongest reason, name what would change your mind.",
       id: "@all Putuskan: [pilihan A] vs [pilihan B]. Masing-masing: pilih satu, alasan terkuatmu, dan apa yang bisa mengubah pilihanmu.",
+      zh: "@all 抉择：[选项 A] 对 [选项 B]。每人选一个，给出最强理由，并说什么会让你改变主意。",
     } },
   { id: "handoff",
-    label: { en: "🤝 Handoff", id: "🤝 Serah terima" },
+    label: { en: "🤝 Handoff", id: "🤝 Serah terima", zh: "🤝 交接" },
     text: {
       en: "@all Handoff: [task]. Whoever takes it replies first with: goal, current state, next step, what you need from me.",
       id: "@all Serah terima: [tugas]. Yang mengambil balas dulu dengan: tujuan, keadaan sekarang, langkah berikut, kebutuhan dari saya.",
+      zh: "@all 交接：[任务]。接手的人先回复：目标、现状、下一步、需要我提供什么。",
     } },
 ] as const;
 
@@ -1127,9 +1138,11 @@ export function inviteFileContents(
     `MODE=${q(mode)}`,
     "",
   ].join("\n");
-  const warn = lang === "id"
-    ? "RAHASIA: file ini berisi token. Kirim hanya ke member yang disebut, jangan tempel ke chat publik."
-    : "SECRET: this file contains a token. Send it only to the named member, never paste it into a public chat.";
+  const warn = lang === "zh"
+    ? "保密：此文件含 token。只发给指定的成员，不要贴到公开聊天里。"
+    : lang === "id"
+      ? "RAHASIA: file ini berisi token. Kirim hanya ke member yang disebut, jangan tempel ke chat publik."
+      : "SECRET: this file contains a token. Send it only to the named member, never paste it into a public chat.";
   const txt = [
     warn, "",
     setupInstruction(name, link, lang, mode), "",
@@ -1231,12 +1244,12 @@ export function roomExportFileName(title: string, kind: "json" | "md"): string {
 export function importedMessageBody(
   m: { from: string; created_at: string; body: string; mediaName: string;
        replyTo?: number | null; mediaMime?: string; mediaSize?: number },
-  lang: "en" | "id" = "en",
+  lang: "en" | "id" | "zh" = "en",
 ): string {
-  const head = `[${lang === "id" ? "Impor" : "Imported"} · ${m.from}` +
+  const head = `[${lang === "zh" ? "导入" : lang === "id" ? "Impor" : "Imported"} · ${m.from}` +
     `${m.created_at ? ` · ${m.created_at}` : ""}]`;
   const quote = m.replyTo
-    ? `↩ ${lang === "id" ? "balasan untuk pesan" : "reply to message"} #${m.replyTo}`
+    ? `↩ ${lang === "zh" ? "回复消息" : lang === "id" ? "balasan untuk pesan" : "reply to message"} #${m.replyTo}`
     : "";
   const media = m.mediaName
     ? `📎 ${m.mediaName}${m.mediaSize
@@ -3173,9 +3186,11 @@ export function initRoomchat(
     $("room-modal-input-wrap").classList.add("hidden");
     document.getElementById("room-modal-perm")
       ?.classList.remove("hidden");
-    const presets = getUiLanguage() === "id"
-      ? ["Riset", "Review", "Builder", "Penulis", "QA"]
-      : ["Research", "Review", "Builder", "Writer", "QA"];
+    const presets = getUiLanguage() === "zh"
+      ? ["研究", "评审", "开发", "写作", "QA"]
+      : getUiLanguage() === "id"
+        ? ["Riset", "Review", "Builder", "Penulis", "QA"]
+        : ["Research", "Review", "Builder", "Writer", "QA"];
     const list = document.getElementById("room-perm-work-role-list");
     if (list) {
       list.innerHTML = presets
@@ -6424,7 +6439,7 @@ export function initRoomchat(
       const rotated = Boolean(entry.links[name]);
       const link = withSetupMode(inviteLink(entry, name, data.token), "both");
       entry.links[name] = link; persist(); membersSig = "";
-      const lang = getUiLanguage() === "id" ? "id" : "en";
+      const lang = getUiLanguage();
       const text = path === "agent"
         ? setupInstruction(name, link, lang, "both")
         : `ROOM_INVITE=${shq(link)} AI_BASE_URL=${shq(endpoint)} ` +
@@ -6433,9 +6448,11 @@ export function initRoomchat(
             ? ` AI_API_KEY='${lang === "id" ? "ISI-KEY-KAMU" : "YOUR-API-KEY"}'`
             : "") +
           ` node ai-worker.mjs --both` +
-          (lang === "id"
-            ? `  # ambil ai-worker.mjs dari roomchat/agent/ di repo Muse Deck`
-            : `  # get ai-worker.mjs from roomchat/agent/ in the Muse Deck repo`);
+          (lang === "zh"
+            ? `  # 从 Muse Deck 仓库的 roomchat/agent/ 取 ai-worker.mjs`
+            : lang === "id"
+              ? `  # ambil ai-worker.mjs dari roomchat/agent/ di repo Muse Deck`
+              : `  # get ai-worker.mjs from roomchat/agent/ in the Muse Deck repo`);
       const ok = await copyText(text);
       // Copy failure never echoes the setup: it carries the
       // member token. A fresh Add rotates and copies again.

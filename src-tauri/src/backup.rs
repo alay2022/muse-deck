@@ -277,7 +277,7 @@ pub fn validate_payload(payload: &mut BackupPayload) -> Result<(), String> {
     ) {
         state.hotkey = "ctrl+alt+v".to_string();
     }
-    if !matches!(state.ui_language.as_deref(), None | Some("en") | Some("id")) {
+    if !matches!(state.ui_language.as_deref(), None | Some("en") | Some("id") | Some("zh")) {
         state.ui_language = None;
     }
     // What's-new marker: keep only a plain dotted version.

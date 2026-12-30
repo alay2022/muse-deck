@@ -151,18 +151,18 @@
         <button id="route-direct" class="btn btn-secondary" data-i18n="useDirect">Use Direct</button>
       </div>
 
-      <div class="switch-row">
+      <div class="switch-row hidden">
         <label for="vpn-switch"><strong>VPN</strong><small data-i18n="vpnSub">One click. Every account's IP changes.</small></label>
         <button id="vpn-switch" class="switch" role="switch" aria-checked="false" data-i18n-aria="vpnSwitchLabel" aria-label="Turn VPN on or off"><span class="thumb"></span></button>
       </div>
 
-      <label class="field-label" for="profile-select" data-i18n="vpnProfile">VPN location / profile</label>
-      <select id="profile-select"></select>
-      <div class="row-gap">
+      <label class="field-label hidden" for="profile-select" data-i18n="vpnProfile">VPN location / profile</label>
+      <select id="profile-select" class="hidden"></select>
+      <div class="row-gap hidden">
         <button id="import-profile" class="btn btn-secondary" data-i18n="importConf">Import .conf</button>
         <button id="profile-help" class="btn btn-ghost" data-i18n="howToConf">How to get a .conf</button>
       </div>
-      <ul id="profile-list" class="profile-list"></ul>
+      <ul id="profile-list" class="profile-list hidden"></ul>
 
       <details id="manual-box">
         <summary data-i18n="manualProxy">Or use a manual proxy</summary>

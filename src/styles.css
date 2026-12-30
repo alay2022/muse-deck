@@ -1453,3 +1453,11 @@ html[data-theme="dark"] .room-msg-name { color: hsl(var(--agent-hue, 210) 75% 72
 #sidebar .account-usage { font-size: 0.8125rem; }
 #sidebar .avatar { width: 28px; height: 28px; font-size: 0.8125rem; }
 #sidebar .avatar-wrap { width: 28px; height: 28px; }
+
+/* Fork: taller top bar, bigger text */
+#topbar { min-height: 48px; padding: 4px 10px; gap: 8px; }
+#topbar .app-name { font-size: 0.875rem; }
+#topbar .icon-btn { width: 32px; height: 32px; font-size: 0.9375rem; }
+#topbar .icon-btn svg { width: 18px; height: 18px; }
+#topbar .ip-chip { height: 28px; font-size: 0.8125rem; padding: 0 12px; }
+#topbar #url-pill { height: 28px; font-size: 0.8125rem; }

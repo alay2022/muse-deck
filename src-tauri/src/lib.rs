@@ -1938,25 +1938,30 @@ fn handle_download_event(
             // Fork: ask where to save instead of silently landing
             // in Downloads. Cancel = no download.
             {
-                let (tx, rx) = std::sync::mpsc::channel::<Option<std::path::PathBuf>>();
-                let mut builder = app
-                    .dialog()
-                    .file()
-                    .set_title("Save file")
-                    .set_directory(&dir)
-                    .set_file_name(
-                        destination
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("download"),
-                    );
-                if let Some(window) = app.get_window("main") {
-                    builder = builder.set_parent(&window);
-                }
-                builder.save_file(move |file| {
-                    let _ = tx.send(file.and_then(|f| f.into_path().ok()));
-                });
-                match rx.recv() {
+                // Dialog on its own thread: the download callback
+                // can run on the UI thread, and a dialog dispatched
+                // to that same thread would deadlock (froze the app).
+                let dialog_app = app.clone();
+                let dialog_dir = dir.clone();
+                let dialog_name = destination
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("download")
+                    .to_string();
+                let picked = std::thread::spawn(move || {
+                    dialog_app
+                        .dialog()
+                        .file()
+                        .set_title("Save file")
+                        .set_directory(&dialog_dir)
+                        .set_file_name(&dialog_name)
+                        .blocking_save_file()
+                        .and_then(|f| f.into_path().ok())
+                })
+                .join()
+                .ok()
+                .flatten();
+                match Ok::<_, ()>(picked) {
                     Ok(Some(path)) => *destination = path,
                     _ => {
                         download::release_destination(destination);

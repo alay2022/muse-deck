@@ -1935,6 +1935,35 @@ fn handle_download_event(
             // the engine will not recreate it for us.
             let _ = std::fs::create_dir_all(&dir);
             *destination = download::destination(&dir, &url, suggested_name.as_deref());
+            // Fork: ask where to save instead of silently landing
+            // in Downloads. Cancel = no download.
+            {
+                let (tx, rx) = std::sync::mpsc::channel::<Option<std::path::PathBuf>>();
+                let mut builder = app
+                    .dialog()
+                    .file()
+                    .set_title("Save file")
+                    .set_directory(&dir)
+                    .set_file_name(
+                        destination
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("download"),
+                    );
+                if let Some(window) = app.get_window("main") {
+                    builder = builder.set_parent(&window);
+                }
+                builder.save_file(move |file| {
+                    let _ = tx.send(file.and_then(|f| f.into_path().ok()));
+                });
+                match rx.recv() {
+                    Ok(Some(path)) => *destination = path,
+                    _ => {
+                        download::release_destination(destination);
+                        return false;
+                    }
+                }
+            }
             download::note_requested(
                 url.as_str(),
                 account_id,

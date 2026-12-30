@@ -72,17 +72,19 @@
   </header>
 
   <aside id="sidebar">
+    <div id="sidebar-resizer" title="拖动调整宽度"></div>
     <!-- Accounts panel -->
     <section id="panel-accounts" class="panel accounts" data-i18n-aria="accounts" aria-label="Accounts">
-      <div class="panel-head">
+      <div class="panel-head hidden">
         <h2><span data-i18n="accounts">Accounts</span> <span id="account-count" class="account-count"></span></h2>
         <button id="tidy-accounts" class="mini-icon-btn" type="button" data-i18n-aria="tidyAccounts" data-i18n-title="tidyAccounts" aria-label="Tidy up" title="Tidy up">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h9M5 18h6"/><path d="M16.5 15.5l2 2 3.5-3.5"/></svg>
         </button>
-        <select id="account-sort" class="hub-sort" data-i18n-aria="sortLabel" aria-label="Sort accounts">
+        <select id="account-sort" class="hub-sort hidden" data-i18n-aria="sortLabel" aria-label="Sort accounts">
           <option value="name" data-i18n="sortName">Name</option>
           <option value="recent" data-i18n="sortRecent">Last active</option>
           <option value="pinned" data-i18n="sortPinned">Pinned first</option>
+          <option value="manual" data-i18n="sortManual">Manual</option>
         </select>
       </div>
       <button id="open-workbench" class="btn btn-secondary btn-block workbench-entry" type="button">

@@ -61,7 +61,7 @@ button:disabled, .btn:disabled, .mini-btn:disabled, .switch:disabled {
 /* ---------- shell grid ---------- */
 #app {
   display: grid; height: 100vh;
-  grid-template-columns: 44px 200px 1fr;
+  grid-template-columns: 44px var(--sidebar-w, 240px) 1fr;
   grid-template-rows: minmax(36px, auto) 1fr minmax(22px, auto);
   grid-template-areas:
     "rail topbar topbar"
@@ -173,6 +173,7 @@ html[data-theme="dark"] .ip-chip-failed { color: var(--danger); }
 
 /* ---------- panel column (200px) ---------- */
 #sidebar {
+  position: relative;
   display: flex; flex-direction: column; min-height: 0; min-width: 0;
   background: var(--canvas);
   border-right: 1px solid var(--hairline);
@@ -250,7 +251,7 @@ html[data-theme="dark"] .ip-chip-failed { color: var(--danger); }
 .account-viewport.has-az .account-list { right: 16px; }
 .account-list li {
   display: flex; align-items: center; gap: 4px;
-  height: max(42px, 2.625rem); padding: 0 2px 0 5px;
+  height: max(64px, 4rem); padding: 0 2px 0 5px;
   border-radius: 8px; border-bottom: 1px solid var(--hairline);
   cursor: pointer; min-width: 0; overflow: hidden;
 }
@@ -590,7 +591,7 @@ html[data-theme="dark"] #status-route.route-fail { color: var(--danger); }
   }
   #sidebar {
     position: fixed; top: 0; left: 44px; bottom: 0; z-index: 40;
-    width: min(200px, calc(100vw - 44px));
+    width: min(var(--sidebar-w, 240px), calc(100vw - 44px));
     background: var(--canvas);
     box-shadow: var(--shadow-float);
     transform: translateX(-110%);
@@ -1427,6 +1428,28 @@ html[data-theme="dark"] .room-msg-name { color: hsl(var(--agent-hue, 210) 75% 72
 .room-status-strip { display: none; }
 
 /* Fork addition: workbench entry at the top of the account list. */
-.workbench-entry { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; margin: 6px 0; text-align: left; }
+.workbench-entry { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1px; margin: 6px 0; text-align: left; height: 64px; padding: 0 12px; border: none; border-radius: 8px; background: rgba(0, 113, 227, 0.13); color: var(--ink); }
 .workbench-entry small { opacity: .65; font-weight: 400; }
 .workbench-entry.workbench-active { border-color: var(--accent); color: var(--accent); }
+
+/* Fork: bigger sidebar text + drag-to-resize handle */
+#sidebar { font-size: 14px; }
+#sidebar .panel-head h2 { font-size: 0.875rem; }
+#sidebar .account-name { font-size: 1rem; }
+#sidebar .account-sub { font-size: 0.8125rem; }
+#sidebar .hub-search { height: 30px; font-size: 0.8125rem; }
+#sidebar .hub-sort { height: 26px; font-size: 0.8125rem; }
+#sidebar .filter-chip { height: 26px; font-size: 0.8125rem; }
+#sidebar .btn { font-size: 0.875rem; }
+#sidebar-resizer {
+  position: absolute; top: 0; right: -3px; width: 7px; height: 100%;
+  cursor: ew-resize; z-index: 45; touch-action: none;
+}
+#sidebar-resizer:hover, #sidebar-resizer.dragging { background: rgba(0, 113, 227, 0.35); }
+@media (max-width: 760px) { #sidebar-resizer { display: none; } }
+
+#sidebar .workbench-entry strong { font-size: 1rem; }
+#sidebar .workbench-entry small { font-size: 0.8125rem; }
+#sidebar .account-usage { font-size: 0.8125rem; }
+#sidebar .avatar { width: 28px; height: 28px; font-size: 0.8125rem; }
+#sidebar .avatar-wrap { width: 28px; height: 28px; }

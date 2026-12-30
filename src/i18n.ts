@@ -1764,6 +1764,7 @@ const STRINGS: Record<string, { en: string; id: string; zh: string }> = {
   sortName: { en: "Name", id: "Nama", zh: "名称" },
   sortRecent: { en: "Recent", id: "Terbaru", zh: "最近使用" },
   sortPinned: { en: "Pinned", id: "Pin", zh: "置顶优先" },
+  sortManual: { en: "Manual", id: "Manual", zh: "手动排序" },
   bulkSleep: { en: "Sleep shown", id: "Tidurkan tampil", zh: "休眠所显示的" },
   bulkWake: { en: "Wake shown", id: "Bangunkan tampil", zh: "唤醒所显示的" },
   bulkSleepDone: { en: "{n} account(s) put to sleep.", id: "{n} akun ditidurkan.", zh: "已让 {n} 个账号休眠。" },

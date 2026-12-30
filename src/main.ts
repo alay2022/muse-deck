@@ -290,7 +290,7 @@ let lastNoVpnAction: { enabled: boolean; at: number } | null = null;
 
 type PanelId = "accounts" | "projects" | "route" | "privacy" | "settings" | "room";
 type AccountFilter = "all" | "on" | "sleeping" | "pinned";
-type AccountSort = "name" | "recent" | "pinned";
+type AccountSort = "name" | "recent" | "pinned" | "manual";
 type AgentStatusKind = "working" | "done" | "stuck" | "waiting-approval";
 
 interface AgentStatusInfo {
@@ -374,7 +374,16 @@ let lastRamMb: number | null = (() => {
 })();
 let accountQuery = "";
 let accountFilter: AccountFilter = "all";
-let accountSort: AccountSort = "name";
+let accountSort: AccountSort =
+  (storageGet("muse-deck.accountSort") as AccountSort | null) ?? "manual";
+let manualAccountOrder: string[] = (() => {
+  try {
+    const raw = JSON.parse(storageGet("muse-deck.manualOrder") ?? "[]");
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+})();
 let bulkBusy = false;
 let sheetAccountId: string | null = null;
 let inboxOpen = false;
@@ -2180,7 +2189,7 @@ function rowHeightPx(): number {
   // Two text lines (name + usage) need 42px at the default 16px
   // root; rem-based so large system text grows rows instead of
   // clipping/overlapping them (CSS max(42px, 2.625rem) matches).
-  return Math.max(42, Math.round(2.625 * root));
+  return Math.max(64, Math.round(4 * root));
 }
 
 function filteredAccounts(snap: Snapshot): Account[] {
@@ -2202,6 +2211,16 @@ function filteredAccounts(snap: Snapshot): Account[] {
   const byName = (a: Account, b: Account) =>
     a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
   list.sort((a, b) => {
+    if (accountSort === "manual") {
+      const ia = manualAccountOrder.indexOf(a.id);
+      const ib = manualAccountOrder.indexOf(b.id);
+      if (ia !== -1 || ib !== -1) {
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+      }
+      return byName(a, b);
+    }
     // Pinned accounts always sit on top, whatever the sort.
     const pin = Number(isPinned(b)) - Number(isPinned(a));
     if (pin) return pin;
@@ -2655,6 +2674,27 @@ function buildAccountRow(account: Account, index: number, inFolder = false): HTM
   // Drag onto a folder header (or the No folder header) to move;
   // Move to folder in the account sheet is the accessible path.
   wireDragSource(li, { type: "account", id: account.id });
+  // Fork: drop another account on this row to reorder manually.
+  wireDropTarget(
+    li,
+    (payload) => payload.type === "account" && payload.id !== account.id,
+    (payload) => {
+      const snap2 = snapshot;
+      if (!snap2) return;
+      const current = filteredAccounts(snap2).map((a) => a.id);
+      const from = current.indexOf(payload.id);
+      const to = current.indexOf(account.id);
+      if (from === -1 || to === -1) return;
+      current.splice(from, 1);
+      current.splice(to, 0, payload.id);
+      manualAccountOrder = current;
+      storageSet("muse-deck.manualOrder", JSON.stringify(current));
+      accountSort = "manual";
+      storageSet("muse-deck.accountSort", "manual");
+      lastHubSig = "";
+      renderAccountHub(snap2);
+    },
+  );
   return li;
 }
 
@@ -4887,6 +4927,7 @@ function wireAccountHub() {
     });
   $<HTMLSelectElement>("account-sort").addEventListener("change", (event) => {
     accountSort = (event.target as HTMLSelectElement).value as AccountSort;
+    storageSet("muse-deck.accountSort", accountSort);
     $("account-viewport").scrollTop = 0;
     if (snapshot) renderAccountHub(snapshot);
   });
@@ -6854,6 +6895,7 @@ async function main() {
   setPanel("accounts");
   wireOnboarding();
   wireAnnouncement();
+  wireSidebarResize();
   await listen<Snapshot>("state-changed", (event) => render(event.payload));
   // Backend toast events are English, sometimes with a path or
   // raw detail attached: same plain gate as snap.message, so
@@ -6919,3 +6961,30 @@ async function main() {
 }
 
 main().catch(fail);
+
+/** Fork: drag the sidebar's right edge to resize; width persists. */
+function wireSidebarResize() {
+  const app = document.getElementById("app");
+  const handle = document.getElementById("sidebar-resizer");
+  if (!app || !handle) return;
+  const clamp = (w: number) => Math.min(420, Math.max(180, Math.round(w)));
+  const saved = Number(localStorage.getItem("museDeckSidebarW"));
+  if (saved) app.style.setProperty("--sidebar-w", `${clamp(saved)}px`);
+  handle.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    handle.classList.add("dragging");
+    const move = (e: PointerEvent) => {
+      // Rail is 44px; sidebar width = pointer x minus rail.
+      const w = clamp(e.clientX - 44);
+      app.style.setProperty("--sidebar-w", `${w}px`);
+      localStorage.setItem("museDeckSidebarW", String(w));
+    };
+    const up = () => {
+      handle.classList.remove("dragging");
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  });
+}
